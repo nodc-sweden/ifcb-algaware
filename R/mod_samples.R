@@ -51,18 +51,12 @@ build_sample_table <- function(matched_metadata_all, excluded_samples,
                                   samples$COAST))
   samples$Time <- format(samples$sample_time, "%Y-%m-%d %H:%M:%S")
 
-  roi_sizes_mb <- rep(NA_real_, nrow(samples))
-  if (!is.null(raw_dir) && dir.exists(raw_dir)) {
-    roi_files <- list.files(raw_dir, pattern = "\\.roi$",
-                            recursive = TRUE, full.names = TRUE)
-    if (length(roi_files) > 0) {
-      roi_basenames <- tools::file_path_sans_ext(basename(roi_files))
-      roi_sizes <- file.size(roi_files) / (1024^2)
-      size_map <- stats::setNames(as.numeric(roi_sizes), roi_basenames)
-      roi_sizes_mb <- unname(size_map[samples$pid])
-    }
+  samples$ROI_MB <- if (!is.null(raw_dir) && dir.exists(raw_dir)) {
+    # file.size() is NA for samples without a .roi file
+    unname(file.size(find_raw_files(raw_dir, samples$pid)) / (1024^2))
+  } else {
+    rep(NA_real_, nrow(samples))
   }
-  samples$ROI_MB <- roi_sizes_mb
 
   samples[, c("Status", "pid", "STATION_NAME_SHORT", "STATION_NAME",
               "Region", "Time", "ROI_MB")]
@@ -109,8 +103,13 @@ mod_samples_server <- function(id, rv, config) {
       )
     })
 
+    # The table is drawn once per data load. Excluding or including samples
+    # only changes the Status column, which is pushed into the existing
+    # table below: redrawing it sent the user back to the first page (and
+    # dropped the sort order) after every exclusion.
     output$samples_table <- DT::renderDT({
-      tbl <- sample_table()
+      rv$load_count
+      tbl <- shiny::isolate(sample_table())
       DT::datatable(
         tbl,
         selection = "multiple",
@@ -127,7 +126,15 @@ mod_samples_server <- function(id, rv, config) {
         DT::formatRound("ROI_MB", 2)
     })
 
-    proxy <- DT::dataTableProxy(ns("samples_table"))
+    # dataTableProxy() applies the module namespace itself. Passing an
+    # already namespaced id addressed a table that does not exist, so the
+    # selection was never cleared after an exclusion.
+    proxy <- DT::dataTableProxy("samples_table")
+
+    shiny::observeEvent(rv$excluded_samples, {
+      DT::replaceData(proxy, sample_table(), resetPaging = FALSE,
+                      rownames = FALSE)
+    }, ignoreInit = TRUE)
 
     get_selected_pids <- function() {
       rows <- input$samples_table_rows_selected

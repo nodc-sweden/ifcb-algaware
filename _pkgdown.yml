@@ -101,6 +101,7 @@ reference:
       - build_biovolume_cache
       - summarize_biovolumes_cached
       - recompute_biovolume_data
+      - refresh_station_summaries
       - resolve_diatom_status
       - create_wide_summary
       - parse_non_bio_classes

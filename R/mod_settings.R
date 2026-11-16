@@ -108,8 +108,6 @@ mod_settings_server <- function(id, config) {
             shiny::textInput(ns("classification_path"),
                              "Classification Path (.h5 files)",
                              value = config$classification_path),
-            shiny::textInput(ns("raw_data_path"), "Raw Data Path",
-                             value = config$raw_data_path),
             shiny::textInput(ns("ferrybox_path"), "Ferrybox Data Path",
                              value = config$ferrybox_path),
             shiny::hr(),
@@ -207,7 +205,6 @@ mod_settings_server <- function(id, config) {
       config$dashboard_url <- url
       config$dashboard_dataset <- input$dashboard_dataset
       config$classification_path <- normalize_settings_path(input$classification_path)
-      config$raw_data_path <- normalize_settings_path(input$raw_data_path)
       config$ferrybox_path <- normalize_settings_path(input$ferrybox_path)
       config$local_storage_path <- normalize_settings_path(input$local_storage_path)
       config$db_folder <- normalize_settings_path(input$db_folder)

@@ -99,10 +99,10 @@ metadata_time_col <- function(metadata) {
 
 #' Fetch dashboard metadata for a date window
 #'
-#' Same \code{export_metadata} endpoint and CSV parsing as
-#' \code{iRfcb::ifcb_download_dashboard_metadata()} (readr with all-character
-#' columns followed by \code{type_convert()}), plus the \code{start_date}/
-#' \code{end_date} query parameters the dashboard supports.
+#' Same \code{export_metadata} endpoint as
+#' \code{iRfcb::ifcb_download_dashboard_metadata()}, plus the
+#' \code{start_date}/\code{end_date} query parameters the dashboard supports.
+#' The CSV is parsed by \code{parse_metadata_csv()}.
 #'
 #' @param dashboard_url Dashboard base URL.
 #' @param dataset_name Dataset name.
@@ -131,11 +131,78 @@ fetch_metadata_window <- function(dashboard_url, dataset_name,
     httr2::req_timeout(120) |>
     httr2::req_perform()
 
-  csv_content <- httr2::resp_body_string(resp, encoding = "UTF-8")
-  df <- readr::read_csv(I(csv_content), show_col_types = FALSE,
-                        progress = FALSE,
-                        col_types = readr::cols(.default = readr::col_character()))
-  as.data.frame(readr::type_convert(df, col_types = readr::cols()))
+  parse_metadata_csv(httr2::resp_body_string(resp, encoding = "UTF-8"))
+}
+
+#' Parse a dashboard metadata export
+#'
+#' Reads every column as text and then converts numbers, logicals and
+#' timestamps, giving the column types
+#' \code{iRfcb::ifcb_download_dashboard_metadata()} produces for the full
+#' export (whole numbers come out as integer rather than double;
+#' \code{coerce_like()} aligns them with the cached columns before the rows
+#' are bound).
+#'
+#' @param csv_content The CSV as a single string.
+#' @return Metadata data.frame (zero rows and columns for an empty export).
+#' @keywords internal
+parse_metadata_csv <- function(csv_content) {
+  if (!nzchar(trimws(csv_content))) return(data.frame())
+
+  df <- utils::read.csv(text = csv_content, colClasses = "character",
+                        check.names = FALSE, na.strings = c("", "NA"),
+                        encoding = "UTF-8", stringsAsFactors = FALSE)
+  df[] <- lapply(df, convert_metadata_column)
+  as_utf8_columns(df)
+}
+
+#' Convert one text column of a metadata export to its type
+#'
+#' @param column Character vector.
+#' @return The column as POSIXct (timestamps), logical (flags, which the
+#'   dashboard writes as \code{True}/\code{False}), a number, or unchanged
+#'   text.
+#' @keywords internal
+convert_metadata_column <- function(column) {
+  times <- parse_utc_timestamps(column)
+  if (!is.null(times)) return(times)
+
+  present <- column[!is.na(column)]
+  flags <- c("True", "False", "TRUE", "FALSE", "true", "false")
+  if (length(present) > 0 && all(present %in% flags)) {
+    return(as.logical(column))
+  }
+  utils::type.convert(column, as.is = TRUE)
+}
+
+#' Parse ISO 8601 timestamps to UTC
+#'
+#' Accepts the forms a dashboard export uses, such as
+#' \code{"2022-10-23 00:01:55+00:00"} and \code{"2022-10-23T00:01:55Z"}; a
+#' UTC offset is applied, a missing one is taken as UTC.
+#'
+#' @param x Character vector.
+#' @return A POSIXct vector in UTC, or \code{NULL} when \code{x} holds no
+#'   values or any value that is not such a timestamp.
+#' @keywords internal
+parse_utc_timestamps <- function(x) {
+  pattern <- paste0("^(\\d{4}-\\d{2}-\\d{2})[ T]",
+                    "(\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?)",
+                    "(Z|[+-]\\d{2}:?\\d{2})?$")
+  present <- !is.na(x)
+  if (!any(present) || !all(grepl(pattern, x[present], perl = TRUE))) {
+    return(NULL)
+  }
+
+  local_time <- as.POSIXct(sub(pattern, "\\1 \\2", x, perl = TRUE),
+                           format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
+  offset <- sub(pattern, "\\3", x, perl = TRUE)
+  offset[is.na(offset) | offset %in% c("", "Z")] <- "+0000"
+  digits <- gsub("[^0-9]", "", offset)
+  offset_seconds <- (as.numeric(substr(digits, 1, 2)) * 3600 +
+                       as.numeric(substr(digits, 3, 4)) * 60) *
+    ifelse(startsWith(offset, "-"), -1, 1)
+  local_time - offset_seconds
 }
 
 #' Coerce a column to the class of a template column
@@ -178,10 +245,45 @@ bind_metadata_rows <- function(cached, fresh) {
   all_cols <- union(names(cached), names(fresh))
   for (col in setdiff(all_cols, names(cached))) cached[[col]] <- NA
   for (col in setdiff(all_cols, names(fresh))) fresh[[col]] <- NA
-  for (col in names(cached)) {
-    fresh[[col]] <- coerce_like(fresh[[col]], cached[[col]])
+  for (col in all_cols) {
+    aligned <- align_metadata_columns(cached[[col]], fresh[[col]])
+    cached[[col]] <- aligned$cached
+    fresh[[col]] <- aligned$fresh
   }
   rbind(cached[, all_cols, drop = FALSE], fresh[, all_cols, drop = FALSE])
+}
+
+#' Give a cached and a newly fetched column the same type
+#'
+#' The cached column normally decides the type. Two cases would lose values
+#' that way, and are handled without loss instead:
+#' \itemize{
+#'   \item A cached column without any value (e.g. a tag or cruise column
+#'     nobody had filled in when the cache was written) carries no type, so
+#'     it takes the type of the new values. Coercing those to the empty
+#'     column's logical type turned them all into \code{NA}, and the values
+#'     never showed up until the cache was cleared.
+#'   \item New values the cached type cannot hold (e.g. text arriving in a
+#'     column that was numeric so far) turn both columns into text.
+#' }
+#'
+#' @param cached Column of the cached metadata.
+#' @param fresh The same column of the increment.
+#' @return A list with the aligned \code{cached} and \code{fresh} columns.
+#' @keywords internal
+align_metadata_columns <- function(cached, fresh) {
+  if (identical(class(cached), class(fresh))) {
+    return(list(cached = cached, fresh = fresh))
+  }
+  if (all(is.na(cached))) {
+    return(list(cached = coerce_like(cached, fresh), fresh = fresh))
+  }
+
+  coerced <- suppressWarnings(coerce_like(fresh, cached))
+  if (any(is.na(coerced) & !is.na(fresh))) {
+    return(list(cached = as.character(cached), fresh = as.character(fresh)))
+  }
+  list(cached = cached, fresh = coerced)
 }
 
 #' Merge an increment into cached metadata

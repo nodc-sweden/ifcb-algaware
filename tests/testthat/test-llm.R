@@ -1436,3 +1436,44 @@ test_that("generate_station_descriptions maps batch results per station", {
   expect_match(result[2], "LLM generation failed")
   expect_match(progress_msgs[1], "2 station descriptions")
 })
+
+# A cruise spanning a month boundary: bloom seasons are judged per visit,
+# whatever the row order of the summary.
+bloom_boundary_summary <- function(first_date, second_date) {
+  data.frame(
+    STATION_NAME_SHORT = c("BY5", "BY31"),
+    COAST = "EAST",
+    visit_date = as.Date(c(first_date, second_date)),
+    visit_id = c("BY5_v1", "BY31_v1"),
+    name = c("Other taxon", "Cyanobacteria"),
+    AphiaID = 1:2,
+    biovolume_mm3_per_liter = c(1, 1),
+    carbon_ug_per_liter = c(10, 10),
+    counts_per_liter = c(1000, 1000),
+    chl_mean = c(1, 5),
+    stringsAsFactors = FALSE
+  )
+}
+bloom_boundary_groups <- data.frame(
+  name = c("Other taxon", "Cyanobacteria"), AphiaID = 1:2,
+  phyto_group = c("Other", "Cyanobacteria"), stringsAsFactors = FALSE
+)
+
+test_that("bloom_alert_note finds a June bloom on a cruise that starts in May", {
+  ss <- bloom_boundary_summary("2024-05-30", "2024-06-02")
+
+  expect_match(algaware:::bloom_alert_note(ss, bloom_boundary_groups),
+               "CYANOBACTERIAL BLOOM")
+  # The same cruise with the rows in the other order
+  expect_match(algaware:::bloom_alert_note(ss[2:1, ], bloom_boundary_groups),
+               "CYANOBACTERIAL BLOOM")
+})
+
+test_that("bloom_alert_note ignores bloom-like visits outside the season", {
+  # Cyanobacteria dominate in May; the June visit shows nothing of the kind
+  ss <- bloom_boundary_summary("2024-06-02", "2024-05-30")
+
+  expect_equal(algaware:::bloom_alert_note(ss, bloom_boundary_groups), "")
+  expect_equal(algaware:::bloom_alert_note(ss[2:1, ], bloom_boundary_groups),
+               "")
+})

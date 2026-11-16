@@ -60,6 +60,26 @@ order_taxa_by_group <- function(scientific_names, phyto_groups) {
   scientific_names[order(match(group, levels), scientific_names)]
 }
 
+#' Reshape a wide summary to one row per taxon and station visit
+#'
+#' @param wide_summary Wide-format data from \code{create_wide_summary()}:
+#'   a \code{scientific_name} column followed by one column per station
+#'   visit.
+#' @return A data.frame with \code{scientific_name}, \code{station_date}
+#'   (the visit column names) and \code{biovolume}.
+#' @keywords internal
+wide_summary_to_long <- function(wide_summary) {
+  visits <- setdiff(names(wide_summary), "scientific_name")
+  values <- as.matrix(wide_summary[, visits, drop = FALSE])
+  data.frame(
+    scientific_name = rep(wide_summary$scientific_name,
+                          times = length(visits)),
+    station_date = rep(visits, each = nrow(wide_summary)),
+    biovolume = as.numeric(values),
+    stringsAsFactors = FALSE
+  )
+}
+
 #' Create a heatmap of biovolume by species and station
 #'
 #' HAB species are marked with a red asterisk (*) on the y-axis labels.
@@ -88,12 +108,7 @@ create_heatmap <- function(wide_summary, taxa_lookup = NULL, title = "",
   # report's figure width; switch to compact vertical two-line labels.
   many_cols <- length(station_date_order) > 8
 
-  long_data <- tidyr::pivot_longer(
-    wide_summary,
-    cols = -"scientific_name",
-    names_to = "station_date",
-    values_to = "biovolume"
-  )
+  long_data <- wide_summary_to_long(wide_summary)
 
   long_data$station_date <- factor(long_data$station_date,
                                    levels = station_date_order)
@@ -281,12 +296,7 @@ create_stacked_bar <- function(wide_summary, taxa_lookup = NULL,
                                n_top = 10, title = "") {
   station_date_order <- names(wide_summary)[-1]
 
-  long_data <- tidyr::pivot_longer(
-    wide_summary,
-    cols = -"scientific_name",
-    names_to = "station_date",
-    values_to = "biovolume"
-  )
+  long_data <- wide_summary_to_long(wide_summary)
 
   # Get top taxa
   taxa_totals <- stats::aggregate(
@@ -337,7 +347,7 @@ create_stacked_bar <- function(wide_summary, taxa_lookup = NULL,
   label_order <- sub("_", "\n", station_date_order)
   plot_data$label <- factor(plot_data$label, levels = label_order)
 
-  fill_colors <- c(viridis::viridis(length(top_taxa)), "grey70")
+  fill_colors <- c(viridis_colors(length(top_taxa)), "grey70")
 
   # Annotate legend with HTML italic and red asterisk for HAB
   hab_species <- get_hab_species(taxa_lookup)

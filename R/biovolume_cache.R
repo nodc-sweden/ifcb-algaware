@@ -35,6 +35,30 @@ feature_sample_name <- function(files) {
   sub("\\.csv$", "", s)
 }
 
+#' Keep one feature file per sample
+#'
+#' A sample with feature files of two versions (e.g. \code{_fea_v2.csv} and
+#' \code{_fea_v4.csv}) would have every ROI read twice, doubling its counts
+#' and biovolume. The file with the highest version is kept (files without a
+#' version rank lowest); \code{iRfcb::ifcb_summarize_biovolumes()} stops in
+#' the same situation.
+#'
+#' @param feature_files Character vector of feature file paths.
+#' @return \code{feature_files} with at most one file per sample.
+#' @keywords internal
+newest_feature_files <- function(feature_files) {
+  samples <- feature_sample_name(feature_files)
+  if (!anyDuplicated(samples)) return(feature_files)
+
+  version <- suppressWarnings(as.integer(
+    sub("^.*_v(\\d+)\\.csv$", "\\1", basename(feature_files))
+  ))
+  version[is.na(version)] <- 0L
+  newest_first <- order(samples, -version, feature_files)
+  keep <- sort(newest_first[!duplicated(samples[newest_first])])
+  feature_files[keep]
+}
+
 #' Read analysed volume for one sample, returning NA on failure
 #'
 #' Wraps \code{iRfcb::ifcb_volume_analyzed()} (which needs the .adc file next
@@ -98,6 +122,7 @@ build_biovolume_cache <- function(feature_folder, hdr_folder, sample_ids) {
                                         ignore.case = TRUE)]
   feature_files <- feature_files[feature_sample_name(feature_files) %in%
                                    sample_ids]
+  feature_files <- newest_feature_files(feature_files)
 
   empty_rois <- data.frame(sample = character(0), roi_number = integer(0),
                            biovolume_px = numeric(0), stringsAsFactors = FALSE)

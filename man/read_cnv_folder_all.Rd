@@ -4,7 +4,12 @@
 \alias{read_cnv_folder_all}
 \title{Parse all CNV files from a folder tree (all standard stations)}
 \usage{
-read_cnv_folder_all(cnv_folder, station_mapper, standard_stations)
+read_cnv_folder_all(
+  cnv_folder,
+  station_mapper,
+  standard_stations,
+  profiles = NULL
+)
 }
 \arguments{
 \item{cnv_folder}{Path to parent Cnv/ folder (searched recursively).}
@@ -12,6 +17,10 @@ read_cnv_folder_all(cnv_folder, station_mapper, standard_stations)
 \item{station_mapper}{Data frame from \code{load_station_mapper()}.}
 
 \item{standard_stations}{Data frame from \code{load_standard_stations()}.}
+
+\item{profiles}{Optional list of already parsed profiles of
+\code{cnv_folder}, to avoid parsing the files again. \code{NULL}
+(default) reads the folder.}
 }
 \value{
 A data.frame with columns: canonical_name, region, latitude,

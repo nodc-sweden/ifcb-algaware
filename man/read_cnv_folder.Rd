@@ -4,12 +4,16 @@
 \alias{read_cnv_folder}
 \title{Parse all CNV files from a folder tree (AlgAware-matched, for chl map)}
 \usage{
-read_cnv_folder(cnv_folder, algaware_stations)
+read_cnv_folder(cnv_folder, algaware_stations, profiles = NULL)
 }
 \arguments{
 \item{cnv_folder}{Path to parent Cnv/ folder (searched recursively).}
 
 \item{algaware_stations}{Data frame from \code{load_algaware_stations()}.}
+
+\item{profiles}{Optional list of already parsed profiles of
+\code{cnv_folder}, to avoid parsing the files again. \code{NULL}
+(default) reads the folder.}
 }
 \value{
 A data.frame or NULL.

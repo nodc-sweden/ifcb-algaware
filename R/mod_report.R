@@ -31,10 +31,20 @@ mod_report_ui <- function(id) {
       ),
       "Generates a Word report. CTD data and mosaics are included only if loaded/created first."
     ),
-    shiny::downloadButton(ns("download_report"), "Download Report",
-                          class = "btn-outline-primary mt-1 mb-1"),
-    shiny::downloadButton(ns("download_corrections"), "Download Corrections",
-                          class = "btn-outline-secondary mt-1"),
+    # Each download button is shown only while there is something to
+    # download; clicking one without content made the browser save an error
+    # page under the report's file name.
+    shiny::conditionalPanel(
+      condition = paste0("output['", ns("report_ready"), "']"),
+      shiny::downloadButton(ns("download_report"), "Download Report",
+                            class = "btn-outline-primary mt-1 mb-1")
+    ),
+    shiny::conditionalPanel(
+      condition = paste0("output['", ns("corrections_available"), "']"),
+      shiny::downloadButton(ns("download_corrections"),
+                            "Download Corrections",
+                            class = "btn-outline-secondary mt-1")
+    ),
     shiny::uiOutput(ns("report_status"))
   )
 }
@@ -65,6 +75,19 @@ build_readiness_items <- function(data_loaded, ctd_loaded,
     )))
   }
   items
+}
+
+#' Is there anything to write to a corrections file?
+#'
+#' @param corrections Corrections log data.frame, or \code{NULL}.
+#' @param threshold_adjustments Named numeric vector of adjusted class
+#'   thresholds, or \code{NULL}.
+#' @return \code{TRUE} when the session holds corrections or threshold
+#'   adjustments.
+#' @keywords internal
+has_validation_changes <- function(corrections, threshold_adjustments) {
+  (!is.null(corrections) && nrow(corrections) > 0) ||
+    length(threshold_adjustments) > 0
 }
 
 #' Report Module Server
@@ -188,8 +211,17 @@ mod_report_server <- function(id, rv, config, phyto_groups_reactive = NULL) {
       }
     })
 
+    # Flags for the conditional download buttons in the UI
+    output$report_ready <- shiny::reactive(!is.null(report_path()))
+    output$corrections_available <- shiny::reactive({
+      has_validation_changes(rv$corrections, rv$threshold_adjustments)
+    })
+    shiny::outputOptions(output, "report_ready", suspendWhenHidden = FALSE)
+    shiny::outputOptions(output, "corrections_available",
+                         suspendWhenHidden = FALSE)
+
     shiny::observeEvent(input$make_report, {
-      shiny::req(rv$data_loaded, rv$station_summary)
+      shiny::req(rv$data_loaded)
 
       # Invalidate any previously generated report up front: if this run
       # fails, the status text and download button must not keep serving the
@@ -202,32 +234,25 @@ mod_report_server <- function(id, rv, config, phyto_groups_reactive = NULL) {
 
       shiny::withProgress(message = "Generating report...", value = 0, {
         tryCatch({
-          # Recompute summaries using corrected classifications
+          # Recompute summaries using corrected classifications, and store
+          # them in the app state: everything derived from the state (the
+          # plots, the phytoplankton groups looked up for the taxa) then
+          # describes the same data as this report. Recomputation runs in
+          # memory from the per-ROI cache built at load time.
           shiny::incProgress(0.1, detail = "Reprocessing with corrections...")
 
           non_bio <- parse_non_bio_classes(config$non_biological_classes)
           taxa_lookup <- merge_custom_taxa(rv$taxa_lookup, rv$custom_classes)
           storage <- config$local_storage_path
 
-          # Recomputes summaries in memory from the per-ROI cache built at
-          # load time; only falls back to re-reading feature/.hdr files when
-          # the cache is unavailable.
-          biovolume_data <- recompute_biovolume_data(
-            rv, config, taxa_lookup, non_bio
-          )
-
-          station_summary <- aggregate_station_data(
-            biovolume_data, rv$matched_metadata
-          )
-
-          # Re-attach ferrybox chlorophyll data
-          if (!is.null(rv$ferrybox_chl)) {
-            station_summary <- merge(station_summary, rv$ferrybox_chl,
-                                     by = "STATION_NAME", all.x = TRUE)
+          summaries <- refresh_station_summaries(rv, config)
+          station_summary <- summaries$station_summary
+          if (is.null(station_summary) || nrow(station_summary) == 0) {
+            stop("there is no data to report. Check that samples are ",
+                 "included in the Samples tab.", call. = FALSE)
           }
-
-          baltic_wide <- create_wide_summary(station_summary, "EAST")
-          westcoast_wide <- create_wide_summary(station_summary, "WEST")
+          baltic_wide <- summaries$baltic_wide
+          westcoast_wide <- summaries$westcoast_wide
 
           # Microscopy samples fill stations without (corrected) IFCB data;
           # the taxon lookups (WoRMS, HAB list) need the network.
@@ -353,7 +378,7 @@ mod_report_server <- function(id, rv, config, phyto_groups_reactive = NULL) {
             baltic_mosaics, westcoast_mosaics,
             taxa_lookup = taxa_lookup,
             cruise_info = report_cruise_info(
-              rv$cruise_info, rv$matched_metadata_all$sample_time, microscopy
+              rv$cruise_info, rv$matched_metadata$sample_time, microscopy
             ),
             classifier_name = rv$classifier_name,
             threshold_adjustments = current_threshold_table(rv),

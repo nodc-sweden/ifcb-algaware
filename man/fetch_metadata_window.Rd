@@ -25,9 +25,9 @@ sampled today are always included.}
 Metadata data.frame (possibly zero rows).
 }
 \description{
-Same \code{export_metadata} endpoint and CSV parsing as
-\code{iRfcb::ifcb_download_dashboard_metadata()} (readr with all-character
-columns followed by \code{type_convert()}), plus the \code{start_date}/
-\code{end_date} query parameters the dashboard supports.
+Same \code{export_metadata} endpoint as
+\code{iRfcb::ifcb_download_dashboard_metadata()}, plus the
+\code{start_date}/\code{end_date} query parameters the dashboard supports.
+The CSV is parsed by \code{parse_metadata_csv()}.
 }
 \keyword{internal}

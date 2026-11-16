@@ -136,32 +136,22 @@ mod_gallery_ui <- function(id) {
 #' @return Invisible NULL.
 #' @keywords internal
 extract_gallery_pngs <- function(imgs, raw_dir, png_dir) {
-  for (samp in unique(imgs$sample_name)) {
-    samp_dir <- file.path(png_dir, samp)
-    samp_rois <- imgs$roi_number[imgs$sample_name == samp]
+  expected <- file.path(png_dir, imgs$sample_name,
+                        paste0(imgs$sample_name, "_",
+                               sprintf("%05d", imgs$roi_number), ".png"))
+  missing <- imgs[!file.exists(expected), , drop = FALSE]
+  if (nrow(missing) == 0) return(invisible(NULL))
 
-    expected_pngs <- paste0(samp, "_",
-                            sprintf("%05d", samp_rois), ".png")
-    existing_pngs <- if (dir.exists(samp_dir)) {
-      list.files(samp_dir)
-    } else {
-      character(0)
-    }
-    missing_rois <- samp_rois[!expected_pngs %in% existing_pngs]
-
-    if (length(missing_rois) == 0) next
-
-    roi_file <- list.files(raw_dir,
-                           pattern = paste0(samp, "\\.roi$"),
-                           recursive = TRUE, full.names = TRUE)
-    if (length(roi_file) > 0) {
-      tryCatch(
-        iRfcb::ifcb_extract_pngs(roi_file[1], png_dir,
-                                   ROInumbers = missing_rois,
-                                   verbose = FALSE),
-        error = function(e) NULL
-      )
-    }
+  roi_files <- find_raw_files(raw_dir, unique(missing$sample_name))
+  for (samp in names(roi_files)[!is.na(roi_files)]) {
+    tryCatch(
+      iRfcb::ifcb_extract_pngs(
+        roi_files[[samp]], png_dir,
+        ROInumbers = missing$roi_number[missing$sample_name == samp],
+        verbose = FALSE
+      ),
+      error = function(e) NULL
+    )
   }
   invisible(NULL)
 }

@@ -43,6 +43,21 @@ mod_frontpage_ui <- function(id) {
   )
 }
 
+#' Number of taxa preselected in the front page designer
+#'
+#' @param n_images Value of the "Number of images" input; \code{NA} while
+#'   the field is empty.
+#' @param n_taxa Number of taxa available in the region.
+#' @param default Number used when \code{n_images} is not a usable number.
+#' @return A whole number between 0 and \code{n_taxa}.
+#' @keywords internal
+frontpage_default_count <- function(n_images, n_taxa, default = 15L) {
+  if (length(n_images) != 1 || is.na(n_images) || n_images < 1) {
+    n_images <- default
+  }
+  as.integer(min(floor(n_images), n_taxa))
+}
+
 #' Front Page Mosaic Module Server
 #'
 #' @param id Module namespace ID.
@@ -76,6 +91,20 @@ mod_frontpage_server <- function(id, rv, config) {
       baltic_history = list(),
       westcoast_history = list()
     )
+
+    # The designer shows images of the active samples of the loaded cruise.
+    # When a cruise is loaded or samples are excluded or re-included, the
+    # mosaics in rv are reset (see commit_loaded_data() and
+    # refresh_active_dataset()); the picked images are reset with them.
+    # Left in place, the grid kept showing images of the previous cruise or
+    # of excluded samples, and one re-roll put them all back into the
+    # report's mosaic.
+    shiny::observeEvent(list(rv$load_count, rv$excluded_samples), {
+      state$baltic_images <- list()
+      state$westcoast_images <- list()
+      state$baltic_history <- list()
+      state$westcoast_history <- list()
+    }, ignoreInit = TRUE)
 
     # Current region's images as a reactive
     current_images <- shiny::reactive({
@@ -114,7 +143,7 @@ mod_frontpage_server <- function(id, rv, config) {
       all_taxa <- current_top_taxa()
       shiny::req(length(all_taxa) > 0)
 
-      default_n <- min(input$n_images, length(all_taxa))
+      default_n <- frontpage_default_count(input$n_images, length(all_taxa))
 
       shiny::selectizeInput(ns("taxa"), "Taxa to include",
         choices = all_taxa,

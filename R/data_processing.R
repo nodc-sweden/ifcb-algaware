@@ -351,17 +351,26 @@ aggregate_station_data <- function(biovolume_data, metadata) {
 
 #' Collect ferrybox data for station visits
 #'
+#' A ferrybox folder that cannot be used -- it does not exist, or holds no
+#' file covering the sample times, as for a cruise whose ferrybox data has
+#' not been delivered yet -- gives a warning and an empty result rather than
+#' an error, so that missing chlorophyll never stops a cruise from loading.
+#'
 #' @param sample_times POSIXct vector of sample timestamps.
 #' @param ferrybox_path Path to ferrybox data folder.
-#' @return A data.frame with chlorophyll and other measurements per timestamp.
+#' @return A data.frame with chlorophyll and other measurements per timestamp
+#'   (zero rows when no ferrybox data is available).
 #' @export
 collect_ferrybox_data <- function(sample_times, ferrybox_path) {
-  if (!nzchar(ferrybox_path) || !dir.exists(ferrybox_path)) {
-    return(data.frame(
-      timestamp = sample_times[0],
-      chl = numeric(0),
-      stringsAsFactors = FALSE
-    ))
+  empty <- data.frame(
+    timestamp = sample_times[0],
+    chl = numeric(0),
+    stringsAsFactors = FALSE
+  )
+  if (!nzchar(ferrybox_path)) return(empty)
+  if (!dir.exists(ferrybox_path)) {
+    warning("FerryBox folder not found: ", ferrybox_path, call. = FALSE)
+    return(empty)
   }
 
   # SEATRACK parameter codes for ferrybox sensors. Each "8xxxx" code is a
@@ -372,11 +381,19 @@ collect_ferrybox_data <- function(sample_times, ferrybox_path) {
                            "8174", "88174", "8177", "88177", "8179", "88179",
                            "8181", "88181", "8190", "88190", "8191", "88191")
 
-  fb_data <- iRfcb::ifcb_get_ferrybox_data(
-    unique(sample_times),
-    ferrybox_folder = ferrybox_path,
-    parameters = ferrybox_parameters
+  fb_data <- tryCatch(
+    iRfcb::ifcb_get_ferrybox_data(
+      unique(sample_times),
+      ferrybox_folder = ferrybox_path,
+      parameters = ferrybox_parameters
+    ),
+    error = function(e) {
+      warning("FerryBox data could not be read: ", conditionMessage(e),
+              call. = FALSE)
+      NULL
+    }
   )
+  if (is.null(fb_data)) return(empty)
 
   # Extract chlorophyll fluorescence (parameter 8063), keeping only values
   # where the QC flag (parameter 88063) equals 1 (= quality approved)
@@ -415,26 +432,68 @@ create_wide_summary <- function(station_summary, coast) {
   sflag[is.na(sflag)] <- ""
   region_data$scientific_name <- trimws(paste(region_data$name, sflag))
 
-  wide <- tidyr::pivot_wider(
-    region_data[, c("scientific_name", "station_date", "biovolume_mm3_per_liter")],
-    names_from = "station_date",
-    values_from = "biovolume_mm3_per_liter"
+  # Normally there is one row per taxon and station visit. Two cases give
+  # several rows for one cell of the table, which are combined here rather
+  # than left to break the plots: classes reported under the same display
+  # name are summed within a visit, and visits sharing a column (a station
+  # visited twice on the same date, more than 12 hours apart) are averaged.
+  visit <- if ("visit_id" %in% names(region_data)) {
+    region_data$visit_id
+  } else {
+    region_data$station_date
+  }
+  per_visit <- combine_rows(
+    region_data$biovolume_mm3_per_liter,
+    keys = data.frame(scientific_name = region_data$scientific_name,
+                      visit = visit,
+                      station_date = region_data$station_date,
+                      stringsAsFactors = FALSE),
+    fun = sum
+  )
+  cells <- combine_rows(
+    per_visit$value,
+    keys = per_visit[, c("scientific_name", "station_date")],
+    fun = mean
   )
 
-  # Order columns by date then station
-  data_cols <- names(wide)[-1]
-  if (length(data_cols) > 0) {
-    parts <- data.frame(
-      col = data_cols,
-      date = as.Date(sub(".*_", "", data_cols)),
-      station = sub("_[^_]+$", "", data_cols),
-      stringsAsFactors = FALSE
-    )
-    parts <- parts[order(parts$date, parts$station), ]
-    wide <- wide[, c("scientific_name", parts$col)]
-  }
+  # Columns ordered by date then station
+  visits <- unique(region_data[, c("station_date", "visit_date",
+                                   "STATION_NAME_SHORT")])
+  visits <- visits[!duplicated(visits$station_date), ]
+  visits <- visits[order(visits$visit_date, visits$STATION_NAME_SHORT), ]
+  taxa <- unique(region_data$scientific_name)
 
-  wide
+  values <- matrix(NA_real_, nrow = length(taxa), ncol = nrow(visits),
+                   dimnames = list(NULL, visits$station_date))
+  values[cbind(match(cells$scientific_name, taxa),
+               match(cells$station_date, visits$station_date))] <- cells$value
+
+  data.frame(scientific_name = taxa, values, check.names = FALSE,
+             stringsAsFactors = FALSE)
+}
+
+#' Combine the values of rows that share a key
+#'
+#' @param values Numeric vector.
+#' @param keys Data.frame of key columns, one row per value.
+#' @param fun Function combining the non-missing values of a key (e.g.
+#'   \code{sum} or \code{mean}).
+#' @return The distinct rows of \code{keys}, in order of first appearance,
+#'   with a \code{value} column; \code{NA} for keys without any
+#'   non-missing value.
+#' @keywords internal
+combine_rows <- function(values, keys, fun) {
+  id <- match(do.call(paste, c(keys, sep = "\r")),
+              unique(do.call(paste, c(keys, sep = "\r"))))
+  combined <- vapply(split(values, id), function(x) {
+    x <- x[!is.na(x)]
+    if (length(x) == 0) NA_real_ else fun(x)
+  }, numeric(1))
+
+  result <- keys[!duplicated(id), , drop = FALSE]
+  result$value <- unname(combined)
+  rownames(result) <- NULL
+  result
 }
 
 #' Compute the percentage of unclassified images per station visit
@@ -487,23 +546,4 @@ compute_unclassified_fractions <- function(classifications, matched_metadata) {
   counts$pct <- counts$n_unclassified / counts$total * 100
 
   stats::setNames(as.list(counts$pct), counts$visit_id)
-}
-
-#' Apply class invalidation
-#'
-#' Replaces invalidated class names with "unclassified" in the classification
-#' data.
-#'
-#' @param classifications A data.frame with a \code{class_name} column.
-#' @param invalidated_classes Character vector of class names to invalidate.
-#' @return A new data.frame with invalidated classes set to "unclassified".
-#' @keywords internal
-apply_invalidation <- function(classifications, invalidated_classes) {
-  result <- classifications
-  result$class_name <- ifelse(
-    result$class_name %in% invalidated_classes,
-    "unclassified",
-    result$class_name
-  )
-  result
 }

@@ -1,6 +1,6 @@
 Package: algaware
 Title: Interactive IFCB Phytoplankton Reporting Tool
-Version: 0.5.0
+Version: 0.5.0.9000
 Authors@R:
     person("Anders", "Torstensson", , "anders.torstensson@smhi.se", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0002-8283-656X"))
@@ -22,10 +22,8 @@ Imports:
     DBI,
     DT,
     RSQLite,
-    tidyr (>= 1.1.0),
     ggplot2 (>= 3.4.0),
     sf,
-    rnaturalearth,
     magick,
     officer,
     jsonlite,
@@ -34,11 +32,8 @@ Imports:
     SHARK4R (>= 1.2.0),
     ggrepel,
     ggtext,
-    viridis,
     rectpacker (>= 1.0.0),
     httr2,
-    readr,
-    cmocean,
     zip,
     yaml
 Suggests:
@@ -47,7 +42,6 @@ Suggests:
     oce,
     patchwork (>= 1.3.0),
     rmarkdown (>= 2.29),
-    rnaturalearthdata,
     spelling,
     testthat (>= 3.0.0),
     withr

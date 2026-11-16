@@ -1,3 +1,93 @@
+# algaware (development version)
+
+## Performance
+
+- Loading a cruise is much faster. Each H5 classification file was opened
+  twice, and closing it forced a full garbage collection every time, which
+  made up most of the loading time (about 100 seconds for 150 bins in a
+  test, now about 3). The files are now read in a single pass.
+- Per-class mosaics in the report ("Include per-class mosaics") extract only
+  the images they show. Every image of a top taxon used to be extracted
+  first, which meant tens of thousands of PNGs for a blooming taxon.
+- The gallery, the mosaics, the front page designer and the Samples tab no
+  longer search the whole raw data folder for every sample they need; the
+  file of a sample is looked up directly.
+- Loading CTD data parses each CNV file once instead of twice.
+- A data load no longer asks the dashboard a second time for the cruise's
+  image counts; they are taken from the metadata already fetched.
+- Classification files are located with one lookup per year on the
+  classification path instead of one per sample.
+- The SHARK station register is read once per session rather than on every
+  summary update, and saving annotations for many samples writes the class
+  lists in one statement.
+
+## Bug fixes
+
+- "Make Report" now updates the summaries before building the report. When
+  it was clicked straight after corrections, without first opening another
+  tab, taxa introduced by the corrections were placed in the "Other" group
+  in the heatmap, the pie map and the AI text.
+- A FerryBox folder without data for the cruise (or one that does not
+  exist) no longer stops the cruise from loading. The cruise loads without
+  FerryBox chlorophyll and a warning says why.
+- A data load that fails halfway leaves the previously loaded cruise
+  untouched. It could leave the new cruise's metadata together with the
+  previous cruise's summaries.
+- The gallery's measure tool was wrong for images taller than the 120-pixel
+  thumbnails: they are drawn scaled down, and the scaling was not taken
+  into account, so large cells and chains measured too short.
+- CTD and LIMS data loaded for one cruise is removed when a cruise from
+  another period is loaded, instead of ending up in the new cruise's report.
+- Loading CTD data without the `oce` package installed reported "No matching
+  stations found". The missing package (and `patchwork`, needed for the
+  figures) is now named, with the command to install it.
+- In the Samples tab, excluding or including samples sent the table back to
+  its first page, and the row selection was never cleared. Both are fixed.
+- The front page designer kept showing images of the previous cruise, or of
+  samples excluded since, and one re-roll put them back into the mosaic.
+  The picked images are now reset with the data.
+- The pie map sized the pie of a station visited twice from the sum of both
+  visits. It now uses the mean per visit.
+- Incremental metadata fetches lost values arriving in a column that was
+  empty when the cache was written, for example a cruise number or tag
+  assigned later. They became `NA` until the cache was cleared.
+- A custom class added without a scientific name was lost, with its HAB,
+  italic and diatom settings, when the corrections file was imported again.
+- Importing a corrections file no longer keeps rows for images that are not
+  part of the loaded data in the corrections log.
+- The Validate sidebar listed the non-biological classes as "classes
+  unclassified" as soon as a cruise was loaded, and listed different classes
+  after importing corrections. It now shows the number of unclassified
+  images per class, taken from the corrections log.
+- A station visited twice on the same date no longer breaks the heatmap and
+  bar chart; the two visits share a column showing their mean.
+- The bloom notes in the AI summary prompt took the month of the cruise from
+  an arbitrary row. Bloom seasons are now judged per station visit, which
+  matters for cruises that span a month boundary.
+- Changing the non-biological classes or pixels per micron in Settings now
+  updates the summaries and plots of the loaded cruise.
+- A sample with feature files of two versions is no longer counted twice.
+- "Download Report" and "Download Corrections" are only shown when there is
+  something to download. Clicked too early, they saved an error page.
+
+## Minor improvements
+
+- The progress bar names the step during a data load (raw data, features,
+  classification files).
+- The unused "Raw Data Path" setting is removed from the Settings dialog.
+- The report's cruise dates follow the included samples when microscopy
+  samples extend the period.
+
+## Dependencies
+
+- Five packages are no longer imported: `tidyr`, `readr`, `viridis`,
+  `cmocean` and `rnaturalearth`. The suggested `rnaturalearthdata`, which
+  the maps could not be drawn without, is no longer needed either: the
+  coastline of Swedish waters is bundled with the package (Natural Earth,
+  public domain; see `data-raw/coastline.R`).
+- New exported function `refresh_station_summaries()`, used by the app to
+  recompute the summaries from the session state.
+
 # algaware 0.5.0
 
 ## New features

@@ -4,7 +4,6 @@ test_that("default_settings returns expected structure", {
   expect_true("dashboard_url" %in% names(s))
   expect_true("dashboard_dataset" %in% names(s))
   expect_true("classification_path" %in% names(s))
-  expect_true("raw_data_path" %in% names(s))
   expect_true("ferrybox_path" %in% names(s))
   expect_true("local_storage_path" %in% names(s))
   expect_true("db_folder" %in% names(s))
@@ -222,4 +221,45 @@ test_that("load_settings keeps current settings as saved", {
   mockery::stub(load_settings, "get_settings_path", settings_path)
 
   expect_equal(load_settings()$non_biological_classes, "Debris")
+})
+
+# ---- SHARK station register ----
+
+test_that("default settings no longer carry the unused raw data path", {
+  expect_false("raw_data_path" %in% names(default_settings()))
+})
+
+test_that("load_shark_stations reads the register once per session", {
+  withr::defer(rm(list = ls(.station_cache), envir = .station_cache))
+  rm(list = ls(.station_cache), envir = .station_cache)
+  reads <- 0L
+  local_mocked_bindings(read_shark_station_bundle = function(verbose = FALSE) {
+    reads <<- reads + 1L
+    data.frame(STATION_NAME = c("ANHOLT E", "BY5"), stringsAsFactors = FALSE)
+  })
+
+  first <- load_shark_stations()
+  second <- load_shark_stations()
+
+  expect_equal(reads, 1L)
+  expect_identical(first, second)
+  expect_equal(first$STATION_NAME, c("ANHOLT E", "BY5"))
+})
+
+test_that("load_shark_stations retries after a failed read", {
+  withr::defer(rm(list = ls(.station_cache), envir = .station_cache))
+  rm(list = ls(.station_cache), envir = .station_cache)
+  fail <- TRUE
+  local_mocked_bindings(read_shark_station_bundle = function(verbose = FALSE) {
+    if (fail) stop("bundle not found")
+    data.frame(STATION_NAME = "ANHOLT E", stringsAsFactors = FALSE)
+  })
+
+  expect_warning(empty <- load_shark_stations(),
+                 "Failed to load SHARK station bundle: bundle not found")
+  expect_equal(nrow(empty), 0)
+  expect_named(empty, "STATION_NAME")
+
+  fail <- FALSE
+  expect_equal(load_shark_stations()$STATION_NAME, "ANHOLT E")
 })

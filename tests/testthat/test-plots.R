@@ -100,7 +100,6 @@ test_that("create_stacked_bar annotates HAB species", {
 })
 
 test_that("create_biomass_maps returns list of ggplots", {
-  skip_if_not_installed("rnaturalearthdata")
 
   station_summary <- data.frame(
     STATION_NAME_SHORT = c("BY5", "BY31"),
@@ -119,7 +118,6 @@ test_that("create_biomass_maps returns list of ggplots", {
 })
 
 test_that("create_biomass_maps handles chl_mean column", {
-  skip_if_not_installed("rnaturalearthdata")
 
   station_summary <- data.frame(
     STATION_NAME_SHORT = c("BY5", "BY31"),
@@ -138,7 +136,6 @@ test_that("create_biomass_maps handles chl_mean column", {
 })
 
 test_that("create_biomass_maps handles all-NA chl_mean column", {
-  skip_if_not_installed("rnaturalearthdata")
 
   # Ferrybox folder present but no valid chlorophyll readings: the chl_mean
   # column exists but is entirely NA. Aggregation must not abort with
@@ -161,7 +158,6 @@ test_that("create_biomass_maps handles all-NA chl_mean column", {
 })
 
 test_that("create_image_count_map returns ggplot", {
-  skip_if_not_installed("rnaturalearthdata")
 
   image_counts <- data.frame(
     latitude = c(55.25, 58.59, 57.0),
@@ -398,4 +394,84 @@ test_that("sweden_coastline returns a cropped sf layer and caches it", {
   expect_lte(bb["xmax"], 28 + 1e-6)
   # Second call returns the cached object
   expect_identical(first, algaware:::sweden_coastline())
+})
+
+# ---- helpers replacing tidyr, viridis, cmocean and rnaturalearth ----
+
+test_that("wide_summary_to_long gives one row per taxon and visit", {
+  wide <- data.frame(scientific_name = c("A", "B"),
+                     `ST1_2022-01-01` = c(1, 2), `ST2_2022-01-02` = c(NA, 4),
+                     check.names = FALSE, stringsAsFactors = FALSE)
+
+  long <- wide_summary_to_long(wide)
+
+  expect_named(long, c("scientific_name", "station_date", "biovolume"))
+  expect_equal(nrow(long), 4)
+  expect_equal(long$biovolume[long$scientific_name == "B" &
+                                long$station_date == "ST2_2022-01-02"], 4)
+  expect_true(is.na(long$biovolume[long$scientific_name == "A" &
+                                     long$station_date == "ST2_2022-01-02"]))
+  expect_type(long$biovolume, "double")
+})
+
+test_that("wide_summary_to_long handles a single visit and no taxa", {
+  one <- data.frame(scientific_name = c("A", "B"), `ST1_2022-01-01` = c(1, 2),
+                    check.names = FALSE, stringsAsFactors = FALSE)
+  expect_equal(wide_summary_to_long(one)$biovolume, c(1, 2))
+
+  none <- data.frame(scientific_name = character(0),
+                     `ST1_2022-01-01` = numeric(0), check.names = FALSE)
+  expect_equal(nrow(wide_summary_to_long(none)), 0)
+})
+
+test_that("viridis_colors returns the viridis palette", {
+  colors <- viridis_colors(5)
+
+  expect_length(colors, 5)
+  expect_match(colors, "^#[0-9A-Fa-f]{6}")
+  # Dark purple to yellow
+  expect_equal(toupper(substr(colors[c(1, 5)], 1, 7)), c("#440154", "#FDE725"))
+  expect_length(viridis_colors(1), 1)
+})
+
+test_that("the chlorophyll map uses the algae colour scale", {
+  chl <- data.frame(station_short = c("BY5", "BY31"),
+                    latitude = c(55.25, 58.59), longitude = c(15.98, 18.23),
+                    chl_mean = c(1, 4))
+
+  p <- create_chl_map(chl, title = "Chl")
+  built <- ggplot2::ggplot_build(p)
+  point_colors <- toupper(built$data[[2]]$colour)
+
+  # Low values light green, high values dark green: the ends of the scale
+  expect_equal(point_colors, toupper(algae_colors[c(1, length(algae_colors))]))
+})
+
+test_that("the coastline is bundled and covers the map area", {
+  coast <- sweden_coastline()
+
+  expect_s3_class(coast, "sf")
+  expect_gt(nrow(coast), 0)
+  bbox <- sf::st_bbox(coast)
+  expect_lte(bbox[["xmin"]], 10)
+  expect_gte(bbox[["xmax"]], 22)
+  expect_lte(bbox[["ymin"]], 54)
+  expect_gte(bbox[["ymax"]], 60)
+  expect_equal(sf::st_crs(coast)$epsg, 4326L)
+})
+
+test_that("maps are drawn without the rnaturalearth packages", {
+  # The coastline used to come from rnaturalearth(data) at run time
+  local_mocked_bindings(
+    requireNamespace = function(package, ...) {
+      if (package %in% c("rnaturalearth", "rnaturalearthdata")) {
+        return(FALSE)
+      }
+      TRUE
+    },
+    .package = "base"
+  )
+  p <- base_sweden_map()
+  expect_s3_class(p, "ggplot")
+  expect_no_error(ggplot2::ggplot_build(p))
 })

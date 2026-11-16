@@ -33,7 +33,7 @@ FerryBox / CTD / LIMS files ──────────────┘       
 | Bundled in package | Taxa lookup (name, AphiaID, HAB flag, warning level, diatom flag), station list, station synonym mapper, phytoplankton group config, 1991–2020 chlorophyll climatology, Word template, LLM writing guide | `inst/` |
 | SHARK station register | Station names and positions | Shipped inside the `SHARK4R` package; no network |
 | WoRMS (World Register of Marine Species) | Taxonomic group and diatom status per class; AphiaID and rank of microscopy taxa; the IOC-UNESCO list of harmful algae (HAB flags for microscopy taxa) | Network, via `SHARK4R` / `iRfcb`; sends scientific names and AphiaIDs only |
-| Natural Earth | Coastline for maps | From installed `rnaturalearthdata` package; no download |
+| Natural Earth | Coastline for maps | Bundled in the package (cropped to Swedish waters); no download |
 
 ### Persistent storage written by the app
 

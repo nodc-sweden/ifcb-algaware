@@ -209,10 +209,6 @@ filter_metadata <- function(metadata, cruise = NULL, date_from = NULL, date_to =
 #' @export
 fetch_image_counts <- function(dashboard_url, dataset_name,
                                start_date, end_date) {
-  if (!requireNamespace("httr2", quietly = TRUE)) {
-    stop("Package 'httr2' is required to fetch image counts. ",
-         "Install it with: install.packages(\"httr2\")", call. = FALSE)
-  }
   base_url <- paste0(
     sub("/$", "", dashboard_url),
     "/api/export_metadata/",
@@ -249,6 +245,68 @@ fetch_image_counts <- function(dashboard_url, dataset_name,
       stringsAsFactors = FALSE
     )
   })
+}
+
+#' Image counts for a period from already fetched dashboard metadata
+#'
+#' The metadata fetched with "Fetch Metadata" is the same
+#' \code{export_metadata} table that \code{fetch_image_counts()} requests
+#' for a date window, so the cruise-wide image counts can be taken from it
+#' without another request to the dashboard.
+#'
+#' @param metadata Dashboard metadata data.frame (from
+#'   \code{fetch_dashboard_metadata()}).
+#' @param start_date,end_date First and last day to include (Date or
+#'   character yyyy-mm-dd).
+#' @return A data.frame with the columns of \code{fetch_image_counts()}
+#'   (rows without valid coordinates are dropped), or \code{NULL} when the
+#'   metadata lacks a column needed for it.
+#' @keywords internal
+image_counts_from_metadata <- function(metadata, start_date, end_date) {
+  time_col <- if (is.null(metadata)) NULL else metadata_time_col(metadata)
+  needed <- c("pid", "latitude", "longitude", "n_images", "ml_analyzed")
+  if (is.null(time_col) || !all(needed %in% names(metadata))) return(NULL)
+
+  sample_dates <- as.Date(metadata[[time_col]])
+  keep <- !is.na(sample_dates) &
+    sample_dates >= as.Date(start_date) & sample_dates <= as.Date(end_date) &
+    !is.na(metadata$latitude) & !is.na(metadata$longitude) &
+    metadata$latitude != 0 & metadata$longitude != 0
+
+  counts <- data.frame(
+    pid = as.character(metadata$pid[keep]),
+    sample_time = metadata[[time_col]][keep],
+    latitude = as.numeric(metadata$latitude[keep]),
+    longitude = as.numeric(metadata$longitude[keep]),
+    n_images = metadata$n_images[keep],
+    ml_analyzed = as.numeric(metadata$ml_analyzed[keep]),
+    stringsAsFactors = FALSE
+  )
+  rownames(counts) <- NULL
+  counts
+}
+
+#' Image counts of every sample taken during a cruise
+#'
+#' Taken from the metadata already in memory when possible; the dashboard is
+#' only asked again when that metadata cannot provide them.
+#'
+#' @param metadata Dashboard metadata data.frame, or \code{NULL}.
+#' @param dashboard_url Dashboard base URL.
+#' @param dataset_name Dataset name.
+#' @param sample_times Sample times of the station-matched samples; their
+#'   first and last day define the cruise period.
+#' @return A data.frame as returned by \code{fetch_image_counts()}.
+#' @keywords internal
+cruise_image_counts <- function(metadata, dashboard_url, dataset_name,
+                                sample_times) {
+  sample_dates <- as.Date(sample_times)
+  start_date <- min(sample_dates, na.rm = TRUE)
+  end_date <- max(sample_dates, na.rm = TRUE)
+
+  counts <- image_counts_from_metadata(metadata, start_date, end_date)
+  if (!is.null(counts)) return(counts)
+  fetch_image_counts(dashboard_url, dataset_name, start_date, end_date)
 }
 
 #' Download tuning parameters
@@ -446,15 +504,13 @@ copy_classification_files <- function(classification_path, sample_ids,
                              " classification files..."))
   }
 
-  copied <- vapply(seq_along(needed), function(i) {
-    sid <- needed[i]
-    year <- sample_years[i]
-    h5_name <- paste0(sid, "_class.h5")
-    dest <- file.path(dest_dir, h5_name)
-
-    # Find yearly folder(s) matching this sample's year using direct top-level
-    # globbing instead of list.dirs(). This is typically more reliable on
-    # network drives and still avoids traversing large directory trees.
+  # Find the yearly folder(s) of each year once, using direct top-level
+  # globbing instead of list.dirs(). This is typically more reliable on
+  # network drives and still avoids traversing large directory trees. A
+  # cruise covers one or two years, so this is one or two lookups on the
+  # (often remote) source instead of one per sample.
+  years <- unique(sample_years)
+  year_dirs_by_year <- stats::setNames(lapply(years, function(year) {
     year_dirs <- Sys.glob(file.path(
       classification_path,
       paste0("[Cc][Ll][Aa][Ss][Ss]", year, "*")
@@ -463,10 +519,17 @@ copy_classification_files <- function(classification_path, sample_ids,
         grepl(paste0("^class", year, "(_|$)"), root_name, ignore.case = TRUE)) {
       year_dirs <- unique(c(classification_path, year_dirs))
     }
+    year_dirs
+  }), years)
+
+  copied <- vapply(seq_along(needed), function(i) {
+    sid <- needed[i]
+    h5_name <- paste0(sid, "_class.h5")
+    dest <- file.path(dest_dir, h5_name)
 
     # Direct-path lookup only: exact expected file name in expected year dirs.
     src <- NULL
-    for (yd in year_dirs) {
+    for (yd in year_dirs_by_year[[sample_years[i]]]) {
       candidate <- file.path(yd, h5_name)
       if (file.exists(candidate)) {
         src <- candidate
@@ -489,221 +552,4 @@ copy_classification_files <- function(classification_path, sample_ids,
   }
 
   invisible(copied)
-}
-
-#' List H5 classification files, optionally restricted to given samples
-#'
-#' @param h5_dir Directory containing .h5 files (searched recursively).
-#' @param sample_ids Optional character vector of sample PIDs to keep.
-#' @return Character vector of full file paths.
-#' @keywords internal
-list_h5_files <- function(h5_dir, sample_ids = NULL) {
-  h5_files <- list.files(h5_dir, pattern = "_class.*\\.h5$",
-                         full.names = TRUE, recursive = TRUE)
-  if (!is.null(sample_ids)) {
-    h5_samples <- sub("_class.*\\.h5$", "", basename(h5_files))
-    h5_files <- h5_files[h5_samples %in% sample_ids]
-  }
-  h5_files
-}
-
-#' Empty classification data.frame with the standard columns
-#'
-#' @return A zero-row data.frame as returned by
-#'   \code{read_h5_classifications()}.
-#' @keywords internal
-empty_classifications <- function() {
-  data.frame(
-    sample_name = character(0),
-    roi_number = integer(0),
-    class_name = character(0),
-    class_auto = character(0),
-    score = numeric(0),
-    stringsAsFactors = FALSE
-  )
-}
-
-#' Read the top-scoring class per ROI, before thresholding, from an H5 file
-#'
-#' Uses \code{class_name_auto} when present. Older files without it fall back
-#' to the highest-scoring entry of \code{class_labels}; files without either
-#' give \code{NA}.
-#'
-#' @param h5 An open \code{hdf5r::H5File}.
-#' @param output_scores Score matrix (classes x ROIs) already read from
-#'   \code{h5}.
-#' @return Character vector with one class per ROI.
-#' @keywords internal
-read_auto_classes <- function(h5, output_scores) {
-  if (h5$exists("class_name_auto")) {
-    return(as.character(h5[["class_name_auto"]]$read()))
-  }
-  if (h5$exists("class_labels")) {
-    class_labels <- h5[["class_labels"]]$read()
-    return(class_labels[apply(output_scores, 2, which.max)])
-  }
-  rep(NA_character_, ncol(output_scores))
-}
-
-#' Check whether an H5 classification file holds no datasets
-#'
-#' ifcb-classify writes such a file for a bin without any images.
-#'
-#' @param h5 An open \code{hdf5r::H5File}.
-#' @return Logical scalar.
-#' @keywords internal
-h5_is_empty <- function(h5) {
-  nrow(h5$ls()) == 0
-}
-
-#' Read classifications from H5 files
-#'
-#' Reads thresholded class assignments from H5 classification files produced
-#' by the IFCB neural network classifier. Each H5 file contains:
-#' \itemize{
-#'   \item \code{roi_numbers}: integer vector of ROI (Region of Interest) IDs
-#'   \item \code{class_name}: character vector of predicted class per ROI
-#'     after applying the per-class thresholds (\code{"unclassified"} when the
-#'     top score is below the threshold of the top class)
-#'   \item \code{class_name_auto}: the top-scoring class per ROI, before
-#'     thresholding
-#'   \item \code{output_scores}: matrix of class probabilities (classes x ROIs);
-#'     the maximum score per ROI is used as the confidence value
-#' }
-#'
-#' @param h5_dir Directory containing .h5 files.
-#' @param sample_ids Optional character vector of sample PIDs to read.
-#'   If NULL, reads all .h5 files in the directory.
-#' @return A data.frame with columns: sample_name, roi_number, class_name,
-#'   class_auto (top-scoring class before thresholding, \code{NA} when the
-#'   file does not provide it), score.
-#' @export
-read_h5_classifications <- function(h5_dir, sample_ids = NULL) {
-  h5_files <- list_h5_files(h5_dir, sample_ids)
-  if (length(h5_files) == 0) return(empty_classifications())
-
-  results <- lapply(h5_files, function(h5_path) {
-    tryCatch({
-      h5 <- hdf5r::H5File$new(h5_path, "r")
-      on.exit(h5$close_all(), add = TRUE)
-
-      # A bin without images is written as a file without datasets
-      if (h5_is_empty(h5)) return(NULL)
-
-      roi_numbers <- h5[["roi_numbers"]]$read()
-      class_names <- h5[["class_name"]]$read()
-      # drop = FALSE keeps the classes x ROIs shape for single-ROI files
-      output_scores <- h5[["output_scores"]]$read(drop = FALSE)
-      scores <- apply(output_scores, 2, max)
-
-      sample_name <- sub("_class.*\\.h5$", "", basename(h5_path))
-
-      data.frame(
-        sample_name = sample_name,
-        roi_number = as.integer(roi_numbers),
-        class_name = class_names,
-        class_auto = read_auto_classes(h5, output_scores),
-        score = scores,
-        stringsAsFactors = FALSE
-      )
-    }, error = function(e) {
-      warning("Failed to read H5 file: ", basename(h5_path), " - ", e$message,
-              call. = FALSE)
-      NULL
-    })
-  })
-
-  valid_results <- Filter(Negate(is.null), results)
-  if (length(valid_results) == 0) return(empty_classifications())
-  do.call(rbind, valid_results)
-}
-
-#' Read the trained per-class thresholds from H5 classification files
-#'
-#' Reads \code{class_labels} and \code{thresholds} from each H5 file. All
-#' files must carry identical thresholds (the same classifier), since the
-#' threshold adjustment feature works on one threshold per class.
-#'
-#' Empty files (bins without images) carry no thresholds and are ignored.
-#'
-#' @param h5_dir Directory containing .h5 files.
-#' @param sample_ids Optional character vector of sample PIDs to read.
-#'   If NULL, reads all .h5 files in the directory.
-#' @return A named numeric vector (class name -> trained threshold), or
-#'   \code{NULL} when there are no non-empty files, any of them lacks the
-#'   thresholds, or they disagree (with a warning in that last case).
-#' @export
-read_thresholds <- function(h5_dir, sample_ids = NULL) {
-  h5_files <- list_h5_files(h5_dir, sample_ids)
-  if (length(h5_files) == 0) return(NULL)
-
-  per_file <- lapply(h5_files, read_thresholds_file)
-  if (any(vapply(per_file, is.null, logical(1)))) return(NULL)
-  per_file <- Filter(length, per_file)
-  if (length(per_file) == 0) return(NULL)
-
-  reference <- per_file[[1]]
-  same <- vapply(per_file, identical, logical(1), reference)
-  if (!all(same)) {
-    warning("Class thresholds differ between H5 files (mixed classifiers?); ",
-            "threshold adjustment is disabled.", call. = FALSE)
-    return(NULL)
-  }
-  reference
-}
-
-#' Read the trained thresholds of a single H5 file
-#'
-#' @param h5_path Path to an H5 classification file.
-#' @return A named numeric vector (zero-length for an empty file), or
-#'   \code{NULL} if the file cannot be read or lacks
-#'   \code{class_labels}/\code{thresholds}.
-#' @keywords internal
-read_thresholds_file <- function(h5_path) {
-  tryCatch({
-    h5 <- hdf5r::H5File$new(h5_path, "r")
-    on.exit(h5$close_all(), add = TRUE)
-    if (h5_is_empty(h5)) return(stats::setNames(numeric(0), character(0)))
-    if (!h5$exists("class_labels") || !h5$exists("thresholds")) return(NULL)
-    class_labels <- h5[["class_labels"]]$read()
-    thresholds <- as.numeric(h5[["thresholds"]]$read())
-    if (length(class_labels) != length(thresholds)) return(NULL)
-    stats::setNames(thresholds, class_labels)
-  }, error = function(e) NULL)
-}
-
-#' Read classifier name from an H5 classification file
-#'
-#' Extracts the \code{classifier_name} dataset from the first H5 file in a
-#' directory that has one (empty files from bins without images do not).
-#'
-#' @param h5_dir Directory containing .h5 files.
-#' @param sample_ids Optional character vector of sample PIDs to consider.
-#'   If NULL, considers all .h5 files in the directory.
-#' @return Character string with the classifier name, or NULL if unavailable.
-#' @export
-read_classifier_name <- function(h5_dir, sample_ids = NULL) {
-  for (h5_path in list_h5_files(h5_dir, sample_ids)) {
-    name <- read_classifier_name_file(h5_path)
-    if (!is.null(name)) return(name)
-  }
-  NULL
-}
-
-#' Read the classifier name of a single H5 file
-#'
-#' @param h5_path Path to an H5 classification file.
-#' @return Character string, or NULL if the file cannot be read or lacks
-#'   \code{classifier_name}.
-#' @keywords internal
-read_classifier_name_file <- function(h5_path) {
-  tryCatch({
-    h5 <- hdf5r::H5File$new(h5_path, "r")
-    on.exit(h5$close_all(), add = TRUE)
-    if (h5$exists("classifier_name")) {
-      h5[["classifier_name"]]$read()
-    } else {
-      NULL
-    }
-  }, error = function(e) NULL)
 }

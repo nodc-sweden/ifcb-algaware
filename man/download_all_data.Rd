@@ -4,7 +4,7 @@
 \alias{download_all_data}
 \title{Download raw data, features, and classification files}
 \usage{
-download_all_data(config, sample_ids, storage)
+download_all_data(config, sample_ids, storage, progress = NULL)
 }
 \arguments{
 \item{config}{Reactive values with settings (\code{dashboard_url},
@@ -13,6 +13,9 @@ download_all_data(config, sample_ids, storage)
 \item{sample_ids}{Character vector of sample PIDs to retrieve.}
 
 \item{storage}{Local base directory for downloaded files.}
+
+\item{progress}{Optional function taking one string, called with a
+description of each step as it starts (e.g. to update a progress bar).}
 }
 \value{
 A list with \code{raw_dir}, \code{feat_dir}, \code{class_dir} paths.
@@ -21,6 +24,7 @@ A list with \code{raw_dir}, \code{feat_dir}, \code{class_dir} paths.
 Downloads .roi/.adc/.hdr raw files and feature CSVs from the IFCB Dashboard,
 then copies AI classification H5 files from the configured source path.
 All three destinations are subdirectories of \code{storage}:
-\code{raw/}, \code{features/}, and \code{classified/}.
+\code{raw/}, \code{features/}, and a per-source classification folder
+(see \code{classification_cache_dir()}).
 }
 \keyword{internal}

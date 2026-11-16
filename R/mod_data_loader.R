@@ -79,31 +79,43 @@ filter_and_match <- function(dashboard_metadata, selection_mode, cruise,
 #' Downloads .roi/.adc/.hdr raw files and feature CSVs from the IFCB Dashboard,
 #' then copies AI classification H5 files from the configured source path.
 #' All three destinations are subdirectories of \code{storage}:
-#' \code{raw/}, \code{features/}, and \code{classified/}.
+#' \code{raw/}, \code{features/}, and a per-source classification folder
+#' (see \code{classification_cache_dir()}).
 #'
 #' @param config Reactive values with settings (\code{dashboard_url},
 #'   \code{dashboard_dataset}, \code{classification_path}).
 #' @param sample_ids Character vector of sample PIDs to retrieve.
 #' @param storage Local base directory for downloaded files.
+#' @param progress Optional function taking one string, called with a
+#'   description of each step as it starts (e.g. to update a progress bar).
 #' @return A list with \code{raw_dir}, \code{feat_dir}, \code{class_dir} paths.
 #' @keywords internal
-download_all_data <- function(config, sample_ids, storage) {
+download_all_data <- function(config, sample_ids, storage, progress = NULL) {
   raw_dir <- file.path(storage, "raw")
   feat_dir <- file.path(storage, "features")
   class_dir <- classification_cache_dir(storage, config$classification_path)
 
-  download_raw_data(config$dashboard_url, sample_ids, raw_dir)
+  # The download helpers report (current, total, message); only the message
+  # is shown, since each helper runs as one batch.
+  report <- function(current, total, message) {
+    if (is.function(progress)) progress(message)
+  }
+
+  download_raw_data(config$dashboard_url, sample_ids, raw_dir,
+                    progress_callback = report)
 
   feat_url <- config$dashboard_url
   if (nzchar(config$dashboard_dataset)) {
     feat_url <- paste0(sub("/+$", "", feat_url), "/",
                        config$dashboard_dataset, "/")
   }
-  download_features(feat_url, sample_ids, feat_dir)
+  download_features(feat_url, sample_ids, feat_dir,
+                    progress_callback = report)
 
   if (nzchar(config$classification_path)) {
     copy_classification_files(config$classification_path,
-                              sample_ids, class_dir)
+                              sample_ids, class_dir,
+                              progress_callback = report)
   }
 
   list(raw_dir = raw_dir, feat_dir = feat_dir, class_dir = class_dir)
@@ -114,8 +126,9 @@ download_all_data <- function(config, sample_ids, storage) {
 #' Reads H5 classification files, computes biovolume data for each classified
 #' image, aggregates results by station visit, and extracts the classifier name
 #' from the first H5 file and the trained per-class thresholds (\code{NULL}
-#' when the files lack them or disagree). Non-biological classes are excluded from biovolume
-#' but kept in the classification data frame for gallery display.
+#' when the files lack them or disagree). Non-biological classes are excluded
+#' from biovolume but kept in the classification data frame for gallery
+#' display.
 #'
 #' @param config Reactive values with settings (\code{non_biological_classes},
 #'   \code{pixels_per_micron}).
@@ -129,7 +142,10 @@ download_all_data <- function(config, sample_ids, storage) {
 #' @keywords internal
 process_classifications <- function(config, dirs, sample_ids, matched,
                                     cached_diatom_status = NULL) {
-  classifications <- read_h5_classifications(dirs$class_dir, sample_ids)
+  # One pass over the H5 files for classifications, classifier name and
+  # trained thresholds (see R/h5_classifications.R)
+  h5 <- read_h5_bundle(dirs$class_dir, sample_ids)
+  classifications <- h5$classifications
 
   if (nrow(classifications) == 0) return(NULL)
 
@@ -172,17 +188,13 @@ process_classifications <- function(config, dirs, sample_ids, matched,
 
   station_summary <- aggregate_station_data(biovolume_data, matched)
 
-  classifier_name <- read_classifier_name(dirs$class_dir, sample_ids)
-  thresholds_trained <- read_thresholds(dirs$class_dir, sample_ids)
-
   list(
     classifications_raw = classifications,
     classifications = classifications,
-    non_bio_classes = non_bio,
     taxa_lookup = taxa_lookup,
     station_summary = station_summary,
-    classifier_name = classifier_name,
-    thresholds_trained = thresholds_trained,
+    classifier_name = h5$classifier_name,
+    thresholds_trained = h5$thresholds,
     biovolume_cache = biovolume_cache,
     diatom_status = diatom_status
   )
@@ -193,54 +205,38 @@ process_classifications <- function(config, dirs, sample_ids, matched,
 #' Fetches ferrybox data for the cruise sample timestamps, extracts
 #' chlorophyll fluorescence (parameter 8063, QC-approved values only),
 #' and computes a per-station mean that is merged into \code{station_summary}.
-#' Returns an empty data frame (no error) when the ferrybox path is not
-#' configured or no matching data is found.
+#' Ferrybox data that is not configured, not found or unreadable leaves
+#' \code{station_summary} as it is; the reasons are returned as
+#' \code{notes} instead of stopping the load.
 #'
 #' @param config Reactive values with settings (\code{ferrybox_path}).
 #' @param matched Station-matched metadata with \code{sample_time} column.
 #' @param station_summary Aggregated station data to receive \code{chl_mean}.
-#' @return A list with \code{station_summary}, \code{chl_summary}, and
-#'   \code{ferrybox_data} fields.
+#' @return A list with \code{station_summary}, \code{chl_summary},
+#'   \code{ferrybox_data} and \code{notes} (character vector of problems
+#'   to show the user, usually empty).
 #' @keywords internal
 merge_ferrybox_data <- function(config, matched, station_summary) {
-  chl_summary <- NULL
-  fb_data <- data.frame(
-    timestamp = matched$sample_time[0],
-    chl = numeric(0),
-    stringsAsFactors = FALSE
+  notes <- character(0)
+  fb_data <- withCallingHandlers(
+    collect_ferrybox_data(matched$sample_time, config$ferrybox_path),
+    warning = function(w) {
+      notes <<- c(notes, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
   )
 
-  if (nzchar(config$ferrybox_path)) {
-    fb_data <- collect_ferrybox_data(
-      matched$sample_time, config$ferrybox_path
-    )
-    if (nrow(fb_data) > 0 && "chl" %in% names(fb_data)) {
-      fb_chl <- fb_data[, c("timestamp", "chl")]
-      matched_fb <- merge(
-        matched[, c("pid", "STATION_NAME", "sample_time")],
-        fb_chl,
-        by.x = "sample_time", by.y = "timestamp",
-        all.x = TRUE
-      )
-      chl_summary <- stats::aggregate(
-        chl ~ STATION_NAME,
-        data = matched_fb,
-        FUN = function(x) {
-          vals <- x[!is.na(x)]
-          if (length(vals) == 0) NA_real_ else mean(vals)
-        },
-        na.action = stats::na.pass
-      )
-      names(chl_summary)[names(chl_summary) == "chl"] <- "chl_mean"
-      station_summary <- merge(station_summary, chl_summary,
-                               by = "STATION_NAME", all.x = TRUE)
-    }
+  chl_summary <- summarize_ferrybox_chl(matched, fb_data)
+  if (!is.null(chl_summary)) {
+    station_summary <- merge(station_summary, chl_summary,
+                             by = "STATION_NAME", all.x = TRUE)
   }
 
   list(
     station_summary = station_summary,
     chl_summary = chl_summary,
-    ferrybox_data = fb_data
+    ferrybox_data = fb_data,
+    notes = notes
   )
 }
 
@@ -400,6 +396,124 @@ build_near_empty_warning <- function(near_empty, max_listed = 10) {
   )
 }
 
+#' Explain why no classifications were found
+#'
+#' Builds the diagnostic shown in the sidebar when none of the requested
+#' samples has a readable H5 classification file.
+#'
+#' @param classification_path Classification source path as configured.
+#' @param class_dir Local folder the H5 files are copied to.
+#' @param sample_ids Character vector of requested sample PIDs.
+#' @return Character string (several lines).
+#' @keywords internal
+no_classifications_message <- function(classification_path, class_dir,
+                                       sample_ids) {
+  resolved_path <- resolve_classification_path(classification_path)
+  local_samples <- unique(h5_sample_name(list_h5_files(class_dir)))
+  requested <- unique(sample_ids)
+  missing_local <- setdiff(requested, local_samples)
+
+  source_year_dirs <- if (nzchar(resolved_path) && dir.exists(resolved_path)) {
+    roots <- list.dirs(resolved_path, recursive = FALSE, full.names = FALSE)
+    sum(grepl("^class\\d{4}(_|$)", roots, ignore.case = TRUE))
+  } else {
+    "path missing/unreadable"
+  }
+
+  example_lines <- character(0)
+  if (length(requested) > 0) {
+    example_lines <- paste0("Example expected sample ID: ", requested[[1]])
+  }
+  if (length(missing_local) > 0) {
+    example <- missing_local[[1]]
+    example_lines <- c(
+      example_lines,
+      paste0("Example requested ID missing locally: ", example),
+      paste0("Example expected source file: ",
+             file.path(resolved_path,
+                       paste0("class", substr(example, 2, 5), "_v3"),
+                       paste0(example, "_class.h5")))
+    )
+  }
+
+  paste(c(
+    "No classifications found.",
+    paste0("Source path: ", classification_path),
+    paste0("Resolved source path: ", resolved_path),
+    paste0("Source year folders (classYYYY*): ", source_year_dirs),
+    paste0("Local copied *_class*.h5 files: ", length(local_samples)),
+    paste0("Requested sample IDs: ", length(requested)),
+    paste0("Requested IDs found locally: ",
+           length(intersect(requested, local_samples))),
+    example_lines,
+    paste0("Check that file basenames match sample IDs from metadata ",
+           "(e.g. DYYYYMMDDTHHMMSS_IFCB###_class.h5).")
+  ), collapse = "\n")
+}
+
+#' Store a completely loaded cruise in the app state
+#'
+#' The only place where a data load writes to \code{rv}. Everything that can
+#' fail (downloads, reading classifications, image counts, ferrybox data,
+#' summaries, the class list) has finished before this is called, so a
+#' failed load leaves the previously loaded cruise untouched instead of a
+#' mix of the two.
+#'
+#' @param rv Reactive values (or an environment) for app state.
+#' @param loaded A list with \code{matched}, \code{proc} (from
+#'   \code{process_classifications()}), \code{image_counts},
+#'   \code{ferrybox} (from \code{merge_ferrybox_data()}),
+#'   \code{baltic_wide}, \code{westcoast_wide} and \code{class_list}.
+#' @return \code{rv}, invisibly.
+#' @keywords internal
+commit_loaded_data <- function(rv, loaded) {
+  matched <- loaded$matched
+  proc <- loaded$proc
+
+  rv$matched_metadata_all <- matched
+  rv$matched_metadata <- matched
+  rv$classifications_raw_all <- proc$classifications_raw
+  rv$classifications_raw <- proc$classifications_raw
+  rv$classifications_all <- proc$classifications
+  rv$classifications <- proc$classifications
+  rv$classifications_original <- proc$classifications
+  rv$taxa_lookup <- proc$taxa_lookup
+  rv$classifier_name <- proc$classifier_name
+  rv$thresholds_trained <- proc$thresholds_trained
+  rv$biovolume_cache <- proc$biovolume_cache
+  rv$diatom_status <- proc$diatom_status
+  rv$excluded_samples <- character(0)
+  reset_corrections_state(rv)
+  rv$frontpage_baltic_mosaic <- NULL
+  rv$frontpage_westcoast_mosaic <- NULL
+  # Microscopy samples belong to the previous cruise
+  rv$microscopy_loaded <- NULL
+
+  rv$cruise_info <- build_cruise_info(matched$sample_time)
+  rv$image_counts_all <- loaded$image_counts
+  rv$image_counts <- loaded$image_counts
+
+  rv$station_summary <- loaded$ferrybox$station_summary
+  rv$ferrybox_data <- loaded$ferrybox$ferrybox_data
+  rv$ferrybox_chl <- loaded$ferrybox$chl_summary
+  rv$baltic_wide <- loaded$baltic_wide
+  rv$westcoast_wide <- loaded$westcoast_wide
+  rv$summaries_stale <- FALSE
+
+  rv$baltic_samples <- matched$pid[matched$COAST == "EAST"]
+  rv$westcoast_samples <- matched$pid[matched$COAST == "WEST"]
+
+  rv$class_list <- loaded$class_list
+  rv$relabel_choices <- build_relabel_choices(
+    loaded$class_list, proc$taxa_lookup, rv$custom_classes
+  )
+
+  rv$current_class_idx <- 1L
+  rv$current_region <- "EAST"
+  rv$data_loaded <- TRUE
+  invisible(rv)
+}
+
 #' Data Loader Module Server
 #'
 #' Handles the full data loading pipeline: fetch metadata from the IFCB
@@ -506,11 +620,10 @@ mod_data_loader_server <- function(id, config, rv) {
             return()
           }
 
-          # Do NOT write `matched` into rv yet: everything below reads the
-          # local variable, and committing to rv before download/processing
-          # can fail would leave the app half-loaded (new cruise's metadata
-          # with the previous cruise's classifications). All rv writes happen
-          # together after processing succeeds.
+          # Nothing is written to rv until every step below has succeeded
+          # (see commit_loaded_data()): a failure halfway must not leave the
+          # app with the new cruise's metadata and the previous cruise's
+          # classifications or summaries.
           status(paste0("Matched ", nrow(matched), " bins to ",
                         length(unique(matched$STATION_NAME)), " stations."))
 
@@ -519,7 +632,10 @@ mod_data_loader_server <- function(id, config, rv) {
 
           # Step 2: Download data
           shiny::incProgress(0.35, detail = "Downloading data...")
-          dirs <- download_all_data(config, sample_ids, storage)
+          dirs <- download_all_data(
+            config, sample_ids, storage,
+            progress = function(detail) shiny::setProgress(detail = detail)
+          )
 
           # Step 3: Process classifications
           shiny::incProgress(0.25, detail = "Processing classifications...")
@@ -527,80 +643,8 @@ mod_data_loader_server <- function(id, config, rv) {
                                           cached_diatom_status = rv$diatom_status)
 
           if (is.null(proc)) {
-            resolved_class_path <- resolve_classification_path(
-              config$classification_path
-            )
-            local_n <- length(list.files(
-              dirs$class_dir, pattern = "_class.*\\.h5$",
-              recursive = TRUE
-            ))
-            local_files <- list.files(
-              dirs$class_dir, pattern = "_class.*\\.h5$",
-              recursive = TRUE, full.names = FALSE
-            )
-            local_samples <- unique(sub("_class.*\\.h5$", "", basename(local_files)))
-            requested_samples <- unique(sample_ids)
-            matched_local <- intersect(requested_samples, local_samples)
-            missing_local <- setdiff(requested_samples, local_samples)
-
-            source_year_dirs <- if (nzchar(resolved_class_path) &&
-                                    dir.exists(resolved_class_path)) {
-              roots <- list.dirs(resolved_class_path,
-                                 recursive = FALSE,
-                                 full.names = FALSE)
-              sum(grepl("^class\\d{4}(_|$)", roots, ignore.case = TRUE))
-            } else {
-              NA_integer_
-            }
-
-            sample_example <- if (length(requested_samples) > 0) {
-              requested_samples[[1]]
-            } else {
-              ""
-            }
-            missing_example <- if (length(missing_local) > 0) {
-              missing_local[[1]]
-            } else {
-              ""
-            }
-            example_source_candidate <- if (nzchar(missing_example)) {
-              year <- substr(missing_example, 2, 5)
-              file.path(
-                resolved_class_path,
-                paste0("class", year, "_v3"),
-                paste0(missing_example, "_class.h5")
-              )
-            } else {
-              ""
-            }
-            msg <- paste0(
-              "No classifications found.\n",
-              "Source path: ", config$classification_path, "\n",
-              "Resolved source path: ", resolved_class_path, "\n",
-              "Source year folders (classYYYY*): ",
-              if (is.na(source_year_dirs)) "path missing/unreadable" else source_year_dirs, "\n",
-              "Local copied *_class*.h5 files: ", local_n, "\n",
-              "Requested sample IDs: ", length(requested_samples), "\n",
-              "Requested IDs found locally: ", length(matched_local), "\n",
-              if (nzchar(sample_example)) {
-                paste0("Example expected sample ID: ", sample_example, "\n")
-              } else {
-                ""
-              },
-              if (nzchar(missing_example)) {
-                paste0("Example requested ID missing locally: ", missing_example, "\n")
-              } else {
-                ""
-              },
-              if (nzchar(example_source_candidate)) {
-                paste0("Example expected source file: ", example_source_candidate, "\n")
-              } else {
-                ""
-              },
-              "Check that file basenames match sample IDs from metadata ",
-              "(e.g. DYYYYMMDDTHHMMSS_IFCB###_class.h5)."
-            )
-            status(msg)
+            status(no_classifications_message(config$classification_path,
+                                              dirs$class_dir, sample_ids))
             shiny::showNotification(
               "No classifications found (see sidebar status for details)",
               type = "warning", duration = 10
@@ -608,59 +652,57 @@ mod_data_loader_server <- function(id, config, rv) {
             return()
           }
 
-          rv$matched_metadata_all <- matched
-          rv$matched_metadata <- matched
-          rv$classifications_raw_all <- proc$classifications_raw
-          rv$classifications_raw <- proc$classifications_raw
-          rv$classifications_all      <- proc$classifications
-          rv$classifications          <- proc$classifications
-          rv$classifications_original <- proc$classifications
-          rv$invalidated_classes      <- proc$non_bio_classes
-          rv$taxa_lookup <- proc$taxa_lookup
-          rv$classifier_name <- proc$classifier_name
-          rv$thresholds_trained <- proc$thresholds_trained
-          rv$biovolume_cache <- proc$biovolume_cache
-          rv$diatom_status <- proc$diatom_status
-          rv$excluded_samples <- character(0)
-          reset_corrections_state(rv)
-          rv$frontpage_baltic_mosaic <- NULL
-          rv$frontpage_westcoast_mosaic <- NULL
-          # Microscopy samples belong to the previous cruise
-          rv$microscopy_loaded <- NULL
-
-          # Build descriptive cruise info from sample dates
-          rv$cruise_info <- build_cruise_info(matched$sample_time)
-
-          # Step 4a: Fetch cruise-wide image counts
-          shiny::incProgress(0.05, detail = "Fetching image counts...")
-          sample_dates <- as.Date(matched$sample_time)
-          rv$image_counts_all <- fetch_image_counts(
-            config$dashboard_url, config$dashboard_dataset,
-            min(sample_dates), max(sample_dates)
+          # Step 4a: Cruise-wide image counts (from the fetched metadata)
+          shiny::incProgress(0.05, detail = "Collecting image counts...")
+          image_counts <- cruise_image_counts(
+            rv$dashboard_metadata, config$dashboard_url,
+            config$dashboard_dataset, matched$sample_time
           )
-          rv$image_counts <- rv$image_counts_all
 
           # Step 4b: Ferrybox data
           shiny::incProgress(0.05, detail = "Collecting ferrybox data...")
           fb_result <- merge_ferrybox_data(config, matched,
                                            proc$station_summary)
-          rv$station_summary <- fb_result$station_summary
-          rv$ferrybox_data <- fb_result$ferrybox_data
-          rv$ferrybox_chl <- fb_result$chl_summary
 
           # Step 5: Create summaries
           shiny::incProgress(0.1, detail = "Creating summaries...")
-          rv$baltic_wide <- create_wide_summary(rv$station_summary, "EAST")
-          rv$westcoast_wide <- create_wide_summary(rv$station_summary, "WEST")
-
-          rv$baltic_samples <- matched$pid[matched$COAST == "EAST"]
-          rv$westcoast_samples <- matched$pid[matched$COAST == "WEST"]
+          baltic_wide <- create_wide_summary(fb_result$station_summary, "EAST")
+          westcoast_wide <- create_wide_summary(fb_result$station_summary,
+                                                "WEST")
 
           # Step 6: Resolve class list
           shiny::incProgress(0.05, detail = "Resolving class list...")
-          class_result <- resolve_classes(config, rv$taxa_lookup,
-                                          rv$classifications)
-          rv$class_list <- class_result$class_list
+          class_result <- resolve_classes(config, proc$taxa_lookup,
+                                          proc$classifications)
+
+          commit_loaded_data(rv, list(
+            matched = matched, proc = proc, image_counts = image_counts,
+            ferrybox = fb_result, baltic_wide = baltic_wide,
+            westcoast_wide = westcoast_wide,
+            class_list = class_result$class_list
+          ))
+
+          for (note in fb_result$notes) {
+            shiny::showNotification(
+              paste0(note, " The cruise was loaded without FerryBox ",
+                     "chlorophyll."),
+              type = "warning", duration = 15
+            )
+          }
+
+          # CTD and LIMS data loaded for another cruise must not end up in
+          # this cruise's report.
+          if (isTRUE(rv$ctd_loaded) &&
+              !ctd_matches_cruise(rv$ctd_data_full$sample_date,
+                                  matched$sample_time)) {
+            clear_ctd_state(rv)
+            shiny::showNotification(
+              paste("The CTD data loaded earlier is from another period and",
+                    "was removed. Load the CTD data of this cruise in the",
+                    "CTD tab."),
+              type = "warning", duration = 15
+            )
+          }
 
           if (class_result$auto_generated) {
             shiny::showNotification(
@@ -672,15 +714,7 @@ mod_data_loader_server <- function(id, config, rv) {
             )
           }
 
-          # Build extended relabel choices (DB + taxa lookup + custom)
-          rv$relabel_choices <- build_relabel_choices(
-            rv$class_list, rv$taxa_lookup, rv$custom_classes
-          )
-
-          gallery_classes <- sort(unique(rv$classifications$class_name))
-          rv$current_class_idx <- 1L
-          rv$current_region <- "EAST"
-          rv$data_loaded <- TRUE
+          gallery_classes <- sort(unique(proc$classifications$class_name))
 
           # Warn about near-empty bins (likely end-of-cruise cleaning-cycle
           # samples pulling distilled water). duration = NULL keeps the
@@ -703,7 +737,8 @@ mod_data_loader_server <- function(id, config, rv) {
                         nrow(matched), " bins, ",
                         length(unique(matched$STATION_NAME)), " stations, ",
                         length(gallery_classes), " classes, ",
-                        length(rv$class_list), " in class list.\n",
+                        length(class_result$class_list),
+                        " in class list.\n",
                         "Proceed to 'Validate' tab."))
 
         }, error = function(e) {

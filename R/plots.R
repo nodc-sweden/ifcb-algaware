@@ -1,30 +1,53 @@
-# Session-level cache for the cropped basemap polygon. Loading ne_countries
-# and rendering the full world polygon happened once per map, on every plot
-# in the app and every figure in the report; the cropped coastline is
-# immutable, so compute it once per R process.
-.map_cache <- new.env(parent = emptyenv())
-
 #' Get the coastline polygon for Swedish waters
 #'
-#' Loads the Natural Earth countries layer once per session and crops it to
-#' a bounding box slightly larger than the plot extent, so geom_sf renders a
-#' handful of coastline polygons instead of the whole world on every map.
-#' Cropping failures fall back to the uncropped layer.
+#' The coastline is bundled with the package (\code{R/sysdata.rda}): the
+#' Natural Earth 1:50m countries layer cropped to a box slightly larger than
+#' the map extent, built by \code{data-raw/coastline.R}. Bundling it means the
+#' maps need no map-data package at run time and draw a handful of polygons
+#' instead of the whole world.
 #'
 #' @return An sf object with the cropped coastline.
 #' @keywords internal
 sweden_coastline <- function() {
-  if (is.null(.map_cache$coastline)) {
-    world <- rnaturalearth::ne_countries(scale = "medium", returnclass = "sf")
-    .map_cache$coastline <- tryCatch(
-      suppressWarnings(sf::st_crop(
-        sf::st_make_valid(world),
-        xmin = 4, ymin = 52, xmax = 28, ymax = 62
-      )),
-      error = function(e) world
-    )
-  }
-  .map_cache$coastline
+  coastline_sweden
+}
+
+#' Coastline layer for maps of Swedish waters
+#'
+#' @return A \code{ggplot2::geom_sf()} layer drawing the land areas.
+#' @keywords internal
+coastline_layer <- function() {
+  ggplot2::geom_sf(data = sweden_coastline(), fill = "gray95",
+                   color = "gray70")
+}
+
+# The "algae" colour map of cmocean (Thyng et al. 2016, Oceanography 29(3),
+# doi:10.5670/oceanog.2016.66; MIT licence), sampled at 24 evenly spaced
+# positions from light (low chlorophyll) to dark (high). Kept here so one
+# colour scale does not need a package of its own.
+algae_colors <- c(
+  "#D7F9D0", "#C9EFC0", "#BBE5B0", "#ADDCA1", "#9FD392", "#91CA85",
+  "#80C176", "#6FB96A", "#5DB25F", "#48AA57", "#30A252", "#1B9951",
+  "#0C8F4F", "#07864D", "#0A7C4A", "#107246", "#146842", "#185E3D",
+  "#195437", "#1A4A30", "#19402A", "#183723", "#152E1C", "#122414"
+)
+
+#' Discrete viridis colours
+#'
+#' The colours of ggplot2's own viridis scale, so a manual scale (which the
+#' stacked bar chart needs for its grey "Other taxa" entry) matches the
+#' continuous viridis scales used elsewhere.
+#'
+#' @param n Number of colours.
+#' @return Character vector of \code{n} hex colours.
+#' @keywords internal
+viridis_colors <- function(n) {
+  colors <- tryCatch(ggplot2::scale_fill_viridis_d()$palette(n),
+                     error = function(e) NULL)
+  # Fall back to the close HCL approximation in base R should the scale
+  # object ever stop exposing its palette
+  if (length(colors) != n) colors <- grDevices::hcl.colors(n, "viridis")
+  colors
 }
 
 #' Create a base map of Swedish waters
@@ -32,9 +55,8 @@ sweden_coastline <- function() {
 #' @return A ggplot object with coastline, coordinate system, and theme.
 #' @keywords internal
 base_sweden_map <- function() {
-  world <- sweden_coastline()
   ggplot2::ggplot() +
-    ggplot2::geom_sf(data = world, fill = "gray95", color = "gray70") +
+    coastline_layer() +
     ggplot2::coord_sf(xlim = c(10, 22), ylim = c(54, 60), expand = FALSE) +
     ggplot2::theme_minimal(base_size = 12) +
     ggplot2::theme(
@@ -175,9 +197,7 @@ create_chl_map <- function(chl_summary, title = "Chlorophyll") {
       size = 3, min.segment.length = Inf, segment.color = NA,
       box.padding = 0.5
     ) +
-    cmocean::scale_color_cmocean(
-      name = "algae"
-    ) +
+    ggplot2::scale_color_gradientn(colours = algae_colors) +
     ggplot2::labs(
       color = expression(paste("Chl (", mu, "g/L)"))
     ) +

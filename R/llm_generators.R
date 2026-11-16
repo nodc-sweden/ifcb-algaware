@@ -14,16 +14,20 @@ bloom_alert_note <- function(station_summary, phyto_groups = NULL,
                              lang = "en") {
   if (is.null(station_summary) || nrow(station_summary) == 0) return("")
 
-  # Extract cruise month from the earliest visit date available
   date_col <- if ("visit_date" %in% names(station_summary)) "visit_date"
               else if ("median_time" %in% names(station_summary)) "median_time"
               else NULL
   if (is.null(date_col)) return("")
-  cruise_month <- as.integer(format(as.Date(station_summary[[date_col]][1]), "%m"))
 
   # Attach group labels (text_group: Diatoms / Dinoflagellates / Cyanobacteria / Other)
   ss <- attach_text_groups(drop_unclassified_for_text(station_summary),
                            phyto_groups)
+
+  # Month of each station visit. A cruise can span a month boundary, so the
+  # bloom seasons are checked per visit; taking the month of the first row
+  # for the whole cruise depended on the row order.
+  visit_month <- as.integer(format(as.Date(ss[[date_col]]), "%m"))
+  in_months <- function(months) !is.na(visit_month) & visit_month %in% months
 
   alerts <- character(0)
 
@@ -42,23 +46,21 @@ bloom_alert_note <- function(station_summary, phyto_groups = NULL,
   }
 
   # --- Spring bloom: West Coast, January-February ---
-  if (cruise_month %in% 1:2) {
-    wc <- ss[!is.na(ss$COAST) & ss$COAST != "EAST", , drop = FALSE]
-    if (nrow(wc) > 0) {
-      high_chl       <- any(!is.na(wc$chl_mean) & wc$chl_mean > 3)
-      diatom_dominant <- any_station_dominant(wc, "Diatoms", 0.5)
-      if (high_chl && diatom_dominant) alerts <- c(alerts, "spring_bloom")
-    }
+  wc <- ss[!is.na(ss$COAST) & ss$COAST != "EAST" & in_months(1:2), ,
+           drop = FALSE]
+  if (nrow(wc) > 0) {
+    high_chl       <- any(!is.na(wc$chl_mean) & wc$chl_mean > 3)
+    diatom_dominant <- any_station_dominant(wc, "Diatoms", 0.5)
+    if (high_chl && diatom_dominant) alerts <- c(alerts, "spring_bloom")
   }
 
   # --- Cyanobacterial bloom: Baltic Sea, June-August ---
-  if (cruise_month %in% 6:8) {
-    bal <- ss[!is.na(ss$COAST) & ss$COAST == "EAST", , drop = FALSE]
-    if (nrow(bal) > 0) {
-      high_chl      <- any(!is.na(bal$chl_mean) & bal$chl_mean > 3)
-      cyano_dominant <- any_station_dominant(bal, "Cyanobacteria", 0.5)
-      if (high_chl && cyano_dominant) alerts <- c(alerts, "cyano_bloom")
-    }
+  bal <- ss[!is.na(ss$COAST) & ss$COAST == "EAST" & in_months(6:8), ,
+            drop = FALSE]
+  if (nrow(bal) > 0) {
+    high_chl      <- any(!is.na(bal$chl_mean) & bal$chl_mean > 3)
+    cyano_dominant <- any_station_dominant(bal, "Cyanobacteria", 0.5)
+    if (high_chl && cyano_dominant) alerts <- c(alerts, "cyano_bloom")
   }
 
   if (length(alerts) == 0) return("")

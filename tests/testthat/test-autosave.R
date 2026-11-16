@@ -187,8 +187,7 @@ test_that("navigating to another class auto-saves changed corrections", {
     custom_classes = empty_custom_classes,
     current_class_idx = 1L,
     current_region = "EAST",
-    selected_images = character(0),
-    invalidated_classes = character(0)
+    selected_images = character(0)
   )
   config <- shiny::reactiveValues(
     local_storage_path = storage, db_folder = "", annotator = ""
@@ -235,8 +234,7 @@ test_that("autosave observer does nothing before data is loaded", {
     custom_classes = empty_custom_classes,
     current_class_idx = 1L,
     current_region = "EAST",
-    selected_images = character(0),
-    invalidated_classes = character(0)
+    selected_images = character(0)
   )
   config <- shiny::reactiveValues(
     local_storage_path = storage, db_folder = "", annotator = ""
@@ -341,8 +339,7 @@ test_that("threshold changes are auto-saved, including a reset to trained", {
     threshold_adjustments = numeric(0),
     current_class_idx = 1L,
     current_region = "EAST",
-    selected_images = character(0),
-    invalidated_classes = character(0)
+    selected_images = character(0)
   )
   config <- shiny::reactiveValues(
     local_storage_path = storage, db_folder = "", annotator = ""
@@ -380,8 +377,7 @@ test_that("loading another cruise does not blank the previous recovery file", {
     matched_metadata_all = data.frame(pid = "cruise_A"),
     current_class_idx = 1L,
     current_region = "EAST",
-    selected_images = character(0),
-    invalidated_classes = character(0)
+    selected_images = character(0)
   )
   config <- shiny::reactiveValues(
     local_storage_path = storage, db_folder = "", annotator = ""
@@ -417,8 +413,7 @@ test_that("reloading the same cruise does not blank the recovery file", {
     matched_metadata_all = data.frame(pid = "cruise_A"),
     current_class_idx = 1L,
     current_region = "EAST",
-    selected_images = character(0),
-    invalidated_classes = character(0)
+    selected_images = character(0)
   )
   config <- shiny::reactiveValues(
     local_storage_path = storage, db_folder = "", annotator = ""

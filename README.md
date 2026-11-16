@@ -27,8 +27,8 @@ remotes::install_github("nodc-sweden/ifcb-algaware",
 ```
 
 `dependencies = TRUE` also installs the suggested packages. The CTD figures
-need `oce` and `patchwork`, and the maps need `rnaturalearthdata`. On Linux a
-few system libraries have to be installed first. They are listed in the
+need `oce` and `patchwork`. On Linux a few system libraries have to be
+installed first. They are listed in the
 [installation guide](https://nodc-sweden.github.io/ifcb-algaware/articles/installation.html).
 
 ## Using the app

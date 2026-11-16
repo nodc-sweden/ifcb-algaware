@@ -126,7 +126,6 @@ make_import_rv <- function(trained = c(A = 0.5, B = 0.5)) {
     westcoast_samples = character(0),
     current_class_idx = 1L,
     selected_images = character(0),
-    invalidated_classes = character(0),
     summaries_stale = FALSE
   )
 }
@@ -215,4 +214,77 @@ test_that("a file with threshold rows but no threshold columns is rejected", {
     expect_equal(rv$classifications_all$class_name,
                  c("A", "unclassified", "B"))
   })
+})
+
+test_that("parse_image_ids handles empty input and many IDs", {
+  empty <- algaware:::parse_image_ids(character(0))
+  expect_equal(nrow(empty), 0)
+  expect_named(empty, c("sample_name", "roi_number"))
+
+  ids <- paste0("D20221023T000155_IFCB134_", 1:500)
+  parsed <- algaware:::parse_image_ids(ids)
+  expect_equal(parsed$roi_number, 1:500)
+  expect_equal(unique(parsed$sample_name), "D20221023T000155_IFCB134")
+})
+
+test_that("summarize_corrections counts relabels and unclassifications", {
+  corrections <- data.frame(
+    sample_name = "S1", roi_number = 1:6,
+    original_class = c("A", "A", "A", "B", "B", "C"),
+    new_class = c("B", "B", "unclassified", "unclassified", "unclassified",
+                  "A"),
+    stringsAsFactors = FALSE
+  )
+
+  result <- summarize_corrections(corrections)
+
+  expect_setequal(result$relabeled, c("2x A -> B", "1x C -> A"))
+  expect_setequal(result$unclassified, c("1x A", "2x B"))
+})
+
+test_that("summarize_corrections is empty without corrections", {
+  none <- list(relabeled = character(0), unclassified = character(0))
+
+  expect_equal(summarize_corrections(NULL), none)
+  expect_equal(summarize_corrections(import_correction[0, ]), none)
+})
+
+test_that("importing corrections drops rows for images of other datasets", {
+  rv <- make_import_rv()
+  other_cruise <- data.frame(sample_name = "S9", roi_number = 1L,
+                             original_class = "A", new_class = "B",
+                             stringsAsFactors = FALSE)
+  run_import(rv, rbind(import_correction, other_cruise))
+  shiny::isolate({
+    expect_equal(rv$corrections$sample_name, "S1")
+    expect_equal(nrow(rv$corrections), 1L)
+  })
+})
+
+test_that("a custom class without a scientific name survives export and import", {
+  rv <- make_import_rv()
+  config <- list(local_storage_path = "", annotator = "test", db_folder = "")
+  shiny::testServer(mod_validation_server,
+                    args = list(rv = rv, config = config), {
+    session$setInputs(custom_clean_name = "Mystery_cell", custom_sci_name = "",
+                      custom_sflag = "", custom_aphia_id = NA,
+                      custom_hab = TRUE, custom_italic = FALSE,
+                      custom_is_diatom = TRUE)
+    session$setInputs(confirm_custom_class = 1)
+  })
+  custom <- shiny::isolate(rv$custom_classes)
+  expect_equal(custom$name, "Mystery_cell")
+
+  corrections <- data.frame(sample_name = "S1", roi_number = 3L,
+                            original_class = "B", new_class = "Mystery_cell",
+                            stringsAsFactors = FALSE)
+  csv <- withr::local_tempfile(fileext = ".csv")
+  utils::write.csv(build_corrections_export(corrections, custom), csv,
+                   row.names = FALSE)
+  imported <- utils::read.csv(csv, stringsAsFactors = FALSE)
+
+  restored <- custom_classes_from_corrections(imported, c("A", "B"))
+  expect_equal(restored$clean_names, "Mystery_cell")
+  expect_true(restored$HAB)
+  expect_true(restored$is_diatom)
 })

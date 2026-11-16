@@ -48,13 +48,12 @@ mod_validation_ui <- function(id) {
 #' @return A data.frame with \code{sample_name} and \code{roi_number} columns.
 #' @keywords internal
 parse_image_ids <- function(img_ids) {
-  do.call(rbind, lapply(img_ids, function(img_id) {
-    parts <- strsplit(img_id, "_")[[1]]
-    roi_num <- as.integer(parts[length(parts)])
-    samp_name <- paste(parts[-length(parts)], collapse = "_")
-    data.frame(sample_name = samp_name, roi_number = roi_num,
-               stringsAsFactors = FALSE)
-  }))
+  # The ROI number is everything after the last underscore
+  data.frame(
+    sample_name = sub("_[^_]*$", "", img_ids),
+    roi_number = as.integer(sub("^.*_", "", img_ids)),
+    stringsAsFactors = FALSE
+  )
 }
 
 #' Get the current region context for validation
@@ -87,6 +86,32 @@ get_region_context <- function(rv) {
     classes = classes,
     idx = idx,
     current_class = current_class
+  )
+}
+
+#' Summarise a corrections log for the sidebar status
+#'
+#' Counts the corrections per original and new class. Everything shown is
+#' derived from the log itself, so the status reads the same before and
+#' after an export and re-import of the corrections.
+#'
+#' @param corrections Corrections log data.frame with \code{roi_number},
+#'   \code{original_class} and \code{new_class}.
+#' @return A list with character vectors \code{relabeled} (e.g.
+#'   \code{"12x A -> B"}) and \code{unclassified} (e.g. \code{"3x A"}).
+#' @keywords internal
+summarize_corrections <- function(corrections) {
+  none <- list(relabeled = character(0), unclassified = character(0))
+  if (is.null(corrections) || nrow(corrections) == 0) return(none)
+
+  counts <- stats::aggregate(roi_number ~ original_class + new_class,
+                             data = corrections, FUN = length)
+  to_unclassified <- counts$new_class == "unclassified"
+  list(
+    relabeled = paste0(counts$roi_number, "x ", counts$original_class,
+                       " -> ", counts$new_class)[!to_unclassified],
+    unclassified = paste0(counts$roi_number, "x ",
+                          counts$original_class)[to_unclassified]
   )
 }
 
@@ -348,8 +373,7 @@ mod_validation_server <- function(id, rv, config) {
     # One-click shortcut for the common case of relabelling the selected images
     # to "unclassified". Equivalent to "Relabel Selected" with the target fixed
     # to "unclassified", so no target picker is needed. Unlike "Unclassify
-    # Class" this only touches the picked images and does not flag the whole
-    # class as non-biological (rv$invalidated_classes is left untouched).
+    # Class" this only touches the picked images.
     shiny::observeEvent(input$invalidate_selected, {
       if (length(rv$selected_images) == 0) {
         shiny::showNotification("No images selected.", type = "warning")
@@ -495,9 +519,6 @@ mod_validation_server <- function(id, rv, config) {
       update_full_classifications(updated$sample_name[mask],
                                   updated$roi_number[mask], "unclassified")
       rv$summaries_stale <- TRUE
-
-      rv$invalidated_classes <- unique(c(rv$invalidated_classes,
-                                         ctx$current_class))
       clamp_class_index()
 
       shiny::removeModal()
@@ -545,6 +566,12 @@ mod_validation_server <- function(id, rv, config) {
         shiny::showNotification("Class name is required.", type = "error")
         return()
       }
+      # A class without a scientific name is reported under its class name
+      # anyway (see finalize_biovolume_data()). Storing that name keeps the
+      # class recognisable as a custom class in the corrections file: a
+      # blank name reads back as missing, and the class with its HAB,
+      # italic and diatom settings was then lost on import.
+      if (!nzchar(sci_name)) sci_name <- clean_name
 
       # Check for duplicates across all sources
       all_existing <- c(
@@ -663,13 +690,13 @@ mod_validation_server <- function(id, rv, config) {
       rv$threshold_adjustments <- cached$adjustments
       rv$threshold_dimmed <- character(0)
 
-      # Rebuild corrections log (drop custom metadata columns)
-      rv$corrections <- df[, c("sample_name", "roi_number",
-                               "original_class", "new_class")]
-
-      # Reconstruct invalidated_classes from corrections that set new_class to "unclassified"
-      inv_rows <- df[df$new_class == "unclassified", ]
-      rv$invalidated_classes <- unique(inv_rows$original_class)
+      # Rebuild corrections log (drop custom metadata columns). Rows for
+      # images that are not part of this dataset (e.g. a file from another
+      # cruise) are left out: they change nothing here, and keeping them
+      # would count them as corrections and write them to every later
+      # export of this session.
+      rv$corrections <- df[valid, c("sample_name", "roi_number",
+                                    "original_class", "new_class")]
 
       # Re-add any custom classes embedded in the export (including the
       # is_diatom flag; files from before that column existed import with
@@ -772,40 +799,29 @@ mod_validation_server <- function(id, rv, config) {
 
     # ---- Status display (sidebar summary of corrections) ----
     output$validation_status <- shiny::renderUI({
-      n_selected <- length(rv$selected_images)
-      n_invalidated <- length(rv$invalidated_classes)
       n_corrections <- nrow(rv$corrections)
-
-      # Summarize relabels (exclude invalidations)
-      relabels <- rv$corrections[rv$corrections$new_class != "unclassified", ]
-      relabel_summary <- if (nrow(relabels) > 0) {
-        agg <- stats::aggregate(roi_number ~ original_class + new_class,
-                                data = relabels, FUN = length)
-        paste0(agg$roi_number, "x ", agg$original_class, " -> ", agg$new_class)
-      } else {
-        character(0)
-      }
+      summary <- summarize_corrections(rv$corrections)
 
       shiny::div(
         class = "validation-status",
-        shiny::p(shiny::strong(n_selected), " images selected"),
+        shiny::p(shiny::strong(length(rv$selected_images)),
+                 " images selected"),
         if (n_corrections > 0) {
           shiny::p(
             style = "color: #0d6efd;",
             shiny::strong(n_corrections), " corrections total"
           )
         },
-        if (length(relabel_summary) > 0) {
+        if (length(summary$relabeled) > 0) {
           shiny::p(
             style = "color: #0dcaf0;",
-            "Relabeled: ", paste(relabel_summary, collapse = "; ")
+            "Relabeled: ", paste(summary$relabeled, collapse = "; ")
           )
         },
-        if (n_invalidated > 0) {
+        if (length(summary$unclassified) > 0) {
           shiny::p(
             style = "color: #856404;",
-            shiny::strong(n_invalidated), " classes unclassified: ",
-            paste(rv$invalidated_classes, collapse = ", ")
+            "Unclassified: ", paste(summary$unclassified, collapse = "; ")
           )
         }
       )

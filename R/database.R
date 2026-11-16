@@ -182,20 +182,22 @@ save_annotations_db <- function(db_path, annotations, annotator = "",
     # Save class list per sample
     if (length(class_list) > 0) {
       samples <- unique(annotations$sample_name)
-      for (samp in samples) {
-        DBI::dbExecute(con,
-          "DELETE FROM class_lists WHERE sample_name = ?",
-          params = list(samp))
-      }
+      del_stmt <- DBI::dbSendStatement(
+        con, "DELETE FROM class_lists WHERE sample_name = ?"
+      )
+      DBI::dbBind(del_stmt, params = list(samples))
+      DBI::dbClearResult(del_stmt)
+      # One bound statement for all samples x classes; binding row by row
+      # took seconds for a selection spanning many samples.
       cl_stmt <- DBI::dbSendStatement(con, "
         INSERT INTO class_lists (sample_name, class_index, class_name)
         VALUES (?, ?, ?)
       ")
-      for (samp in samples) {
-        for (j in seq_along(class_list)) {
-          DBI::dbBind(cl_stmt, params = list(samp, j, class_list[j]))
-        }
-      }
+      DBI::dbBind(cl_stmt, params = list(
+        rep(samples, each = length(class_list)),
+        rep(seq_along(class_list), times = length(samples)),
+        rep(class_list, times = length(samples))
+      ))
       DBI::dbClearResult(cl_stmt)
     }
 
@@ -273,12 +275,12 @@ save_global_class_list_db <- function(db_path, class2use) {
     init_db_schema(con)
     DBI::dbExecute(con, "BEGIN TRANSACTION")
     DBI::dbExecute(con, "DELETE FROM global_class_list")
-    for (i in seq_along(class2use)) {
-      DBI::dbExecute(con, "
-        INSERT INTO global_class_list (class_index, class_name)
-        VALUES (?, ?)
-      ", params = list(i, class2use[i]))
-    }
+    stmt <- DBI::dbSendStatement(con, "
+      INSERT INTO global_class_list (class_index, class_name)
+      VALUES (?, ?)
+    ")
+    DBI::dbBind(stmt, params = list(seq_along(class2use), class2use))
+    DBI::dbClearResult(stmt)
     DBI::dbExecute(con, "COMMIT")
     TRUE
   }, error = function(e) {

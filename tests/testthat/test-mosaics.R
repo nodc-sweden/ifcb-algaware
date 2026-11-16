@@ -514,3 +514,166 @@ test_that("extract_pngs_cached clears cache when scale settings change", {
   expect_false(file.exists(cached_png))
   expect_equal(requested, 1L)
 })
+
+# --- create_region_mosaics ---
+
+# Stand-in for extract_pngs_cached(): writes a small PNG per requested ROI
+# and records what was asked for.
+fake_png_extractor <- function(log) {
+  function(roi_file, out_folder, roi_numbers, ...) {
+    samp <- tools::file_path_sans_ext(basename(roi_file))
+    dir.create(file.path(out_folder, samp), recursive = TRUE,
+               showWarnings = FALSE)
+    for (roi in roi_numbers) {
+      magick::image_write(
+        magick::image_blank(40, 20, color = "white"),
+        file.path(out_folder, samp,
+                  paste0(samp, "_", sprintf("%05d", roi), ".png"))
+      )
+    }
+    log$rois <- c(log$rois, roi_numbers)
+    log$calls <- log$calls + 1L
+    TRUE
+  }
+}
+
+mosaic_fixture <- function(n_rois, samples = "D20220101T000000_IFCB134") {
+  raw_dir <- withr::local_tempdir(.local_envir = parent.frame())
+  for (samp in samples) {
+    folder <- file.path(raw_dir, substr(samp, 1, 9))
+    dir.create(folder, showWarnings = FALSE)
+    writeBin(raw(1), file.path(folder, paste0(samp, ".roi")))
+  }
+  list(
+    raw_dir = raw_dir,
+    classifications = data.frame(
+      sample_name = rep(samples, each = n_rois),
+      roi_number = rep(seq_len(n_rois), times = length(samples)),
+      class_name = "Sp_a", stringsAsFactors = FALSE
+    ),
+    taxa_lookup = data.frame(clean_names = "Sp_a", name = "Species A",
+                             sflag = "", stringsAsFactors = FALSE),
+    wide = data.frame(scientific_name = "Species A", `ST_2022-01-01` = 1,
+                      check.names = FALSE, stringsAsFactors = FALSE)
+  )
+}
+
+test_that("create_region_mosaics extracts only the images it shows", {
+  fx <- mosaic_fixture(n_rois = 500)
+  log <- new.env()
+  log$rois <- integer(0)
+  log$calls <- 0L
+  local_mocked_bindings(extract_pngs_cached = fake_png_extractor(log))
+
+  mosaics <- create_region_mosaics(
+    fx$wide, fx$classifications, "D20220101T000000_IFCB134", fx$raw_dir,
+    fx$taxa_lookup, n_images = 8L, temp_dir = withr::local_tempdir()
+  )
+
+  expect_named(mosaics, "Species A")
+  expect_s3_class(mosaics[["Species A"]], "magick-image")
+  expect_length(log$rois, 8)
+  expect_equal(anyDuplicated(log$rois), 0)
+})
+
+test_that("create_region_mosaics uses every image of a small taxon", {
+  fx <- mosaic_fixture(n_rois = 3)
+  log <- new.env()
+  log$rois <- integer(0)
+  log$calls <- 0L
+  local_mocked_bindings(extract_pngs_cached = fake_png_extractor(log))
+
+  mosaics <- create_region_mosaics(
+    fx$wide, fx$classifications, "D20220101T000000_IFCB134", fx$raw_dir,
+    fx$taxa_lookup, n_images = 8L, temp_dir = withr::local_tempdir()
+  )
+
+  expect_named(mosaics, "Species A")
+  expect_setequal(log$rois, 1:3)
+})
+
+test_that("create_region_mosaics skips samples without a .roi file", {
+  fx <- mosaic_fixture(n_rois = 4)
+  missing_sample <- "D20220102T000000_IFCB134"
+  classifications <- rbind(
+    fx$classifications,
+    data.frame(sample_name = missing_sample, roi_number = 1:50,
+               class_name = "Sp_a", stringsAsFactors = FALSE)
+  )
+  log <- new.env()
+  log$rois <- integer(0)
+  log$calls <- 0L
+  local_mocked_bindings(extract_pngs_cached = fake_png_extractor(log))
+
+  mosaics <- create_region_mosaics(
+    fx$wide, classifications,
+    c("D20220101T000000_IFCB134", missing_sample), fx$raw_dir,
+    fx$taxa_lookup, n_images = 8L, temp_dir = withr::local_tempdir()
+  )
+
+  # The picks are not wasted on the sample that cannot be extracted
+  expect_named(mosaics, "Species A")
+  expect_setequal(log$rois, 1:4)
+  expect_equal(log$calls, 1L)
+})
+
+test_that("create_region_mosaics returns nothing without images or stations", {
+  fx <- mosaic_fixture(n_rois = 2)
+  local_mocked_bindings(
+    extract_pngs_cached = function(...) stop("nothing should be extracted")
+  )
+
+  expect_equal(
+    create_region_mosaics(data.frame(scientific_name = character(0)),
+                          fx$classifications, "D20220101T000000_IFCB134",
+                          fx$raw_dir, fx$taxa_lookup),
+    list()
+  )
+  # Samples of another region
+  expect_equal(
+    create_region_mosaics(fx$wide, fx$classifications,
+                          "D20220109T000000_IFCB134", fx$raw_dir,
+                          fx$taxa_lookup),
+    list()
+  )
+})
+
+test_that("extract_random_taxon_image looks up each .roi file once", {
+  fx <- mosaic_fixture(n_rois = 30)
+  lookups <- 0L
+  local_mocked_bindings(
+    find_raw_files = function(raw_dir, sample_ids, ext = "roi") {
+      lookups <<- lookups + 1L
+      stats::setNames(file.path(raw_dir, paste0(sample_ids, ".roi")),
+                      sample_ids)
+    },
+    # Every extraction fails, so all 30 ROIs are tried
+    extract_pngs_cached = function(...) FALSE
+  )
+
+  result <- extract_random_taxon_image(
+    "Species A", fx$classifications, fx$taxa_lookup,
+    "D20220101T000000_IFCB134", fx$raw_dir, withr::local_tempdir()
+  )
+
+  expect_null(result)
+  expect_equal(lookups, 1L)
+})
+
+test_that("extract_random_taxon_image returns an extracted image", {
+  fx <- mosaic_fixture(n_rois = 5)
+  log <- new.env()
+  log$rois <- integer(0)
+  log$calls <- 0L
+  local_mocked_bindings(extract_pngs_cached = fake_png_extractor(log))
+
+  result <- extract_random_taxon_image(
+    "Species A", fx$classifications, fx$taxa_lookup,
+    "D20220101T000000_IFCB134", fx$raw_dir, withr::local_tempdir()
+  )
+
+  expect_true(file.exists(result$path))
+  expect_equal(result$taxon, "Species A")
+  expect_equal(result$n_available, 5)
+  expect_true(result$roi_number %in% 1:5)
+})

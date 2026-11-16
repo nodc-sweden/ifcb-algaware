@@ -14,6 +14,8 @@ A data.frame of SHARK stations, or an empty data.frame on failure.
 }
 \description{
 Wraps the internal \code{SHARK4R:::load_station_bundle()} call to
-centralise the dependency and provide a fallback.
+centralise the dependency and provide a fallback. The register is read
+once per R session; a failed read is not cached, so it is tried again on
+the next call.
 }
 \keyword{internal}

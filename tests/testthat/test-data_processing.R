@@ -1,40 +1,3 @@
-test_that("apply_invalidation replaces classes with unclassified", {
-  classifications <- data.frame(
-    sample_name = c("s1", "s1", "s1"),
-    roi_number = c(1L, 2L, 3L),
-    class_name = c("Skeletonema", "detritus", "Chaetoceros"),
-    stringsAsFactors = FALSE
-  )
-
-  result <- algaware:::apply_invalidation(classifications, c("detritus"))
-  expect_equal(result$class_name, c("Skeletonema", "unclassified", "Chaetoceros"))
-})
-
-test_that("apply_invalidation does not modify original", {
-  classifications <- data.frame(
-    sample_name = "s1",
-    roi_number = 1L,
-    class_name = "detritus",
-    stringsAsFactors = FALSE
-  )
-
-  result <- algaware:::apply_invalidation(classifications, c("detritus"))
-  expect_equal(classifications$class_name, "detritus")
-  expect_equal(result$class_name, "unclassified")
-})
-
-test_that("apply_invalidation with empty invalidated list", {
-  classifications <- data.frame(
-    sample_name = c("s1", "s1"),
-    roi_number = c(1L, 2L),
-    class_name = c("A", "B"),
-    stringsAsFactors = FALSE
-  )
-
-  result <- algaware:::apply_invalidation(classifications, character(0))
-  expect_equal(result$class_name, c("A", "B"))
-})
-
 test_that("identify_diatom_classes finds known diatoms", {
   taxa_lookup <- data.frame(
     clean_names = c("Skeletonema_marinoi", "Chaetoceros_sp",
@@ -151,13 +114,45 @@ test_that("collect_ferrybox_data returns empty df for invalid path", {
   expect_equal(nrow(result), 0)
 })
 
-test_that("collect_ferrybox_data returns empty df for missing dir", {
-  result <- collect_ferrybox_data(
-    as.POSIXct(c("2022-01-01", "2022-01-02")),
-    "/nonexistent/ferrybox/path"
+test_that("collect_ferrybox_data warns and returns empty df for missing dir", {
+  expect_warning(
+    result <- collect_ferrybox_data(
+      as.POSIXct(c("2022-01-01", "2022-01-02")),
+      "/nonexistent/ferrybox/path"
+    ),
+    "FerryBox folder not found"
   )
   expect_s3_class(result, "data.frame")
   expect_equal(nrow(result), 0)
+})
+
+test_that("collect_ferrybox_data survives a folder without usable files", {
+  # e.g. the ferrybox files of the newest cruise have not been delivered:
+  # iRfcb stops, which must not stop the cruise from loading
+  times <- as.POSIXct(c("2022-01-01 10:00", "2022-01-02 10:00"), tz = "UTC")
+  mockery::stub(collect_ferrybox_data, "iRfcb::ifcb_get_ferrybox_data",
+                function(...) stop("No ferrybox files contain data within ",
+                                   "the provided timestamps."))
+
+  expect_warning(
+    result <- collect_ferrybox_data(times, withr::local_tempdir()),
+    "FerryBox data could not be read: No ferrybox files"
+  )
+  expect_equal(nrow(result), 0)
+  expect_named(result, c("timestamp", "chl"))
+})
+
+test_that("collect_ferrybox_data keeps only QC-approved chlorophyll", {
+  times <- as.POSIXct(c("2022-01-01 10:00", "2022-01-01 11:00"), tz = "UTC")
+  mockery::stub(collect_ferrybox_data, "iRfcb::ifcb_get_ferrybox_data",
+                function(timestamps, ...) {
+                  data.frame(timestamp = timestamps, `8063` = c(2.5, 9),
+                             `88063` = c(1, 4), check.names = FALSE)
+                })
+
+  result <- collect_ferrybox_data(times, withr::local_tempdir())
+
+  expect_equal(result$chl, c(2.5, NA))
 })
 
 test_that("compute_visit_dates picks most common date", {
@@ -389,4 +384,82 @@ test_that("compute_unclassified_fractions returns empty list for no data", {
 
   result <- compute_unclassified_fractions(classifications, metadata)
   expect_length(result, 0)
+})
+
+# ---- create_wide_summary (base R reshaping) ----
+
+wide_fixture <- function() {
+  data.frame(
+    COAST = "EAST",
+    STATION_NAME_SHORT = c("BY5", "BY5", "BY31", "BY2"),
+    visit_date = as.Date(c("2022-01-03", "2022-01-03", "2022-01-02",
+                           "2022-01-03")),
+    visit_id = c("BY5_visit1", "BY5_visit1", "BY31_visit1", "BY2_visit1"),
+    name = c("Taxon B", "Taxon A", "Taxon A", "Taxon B"),
+    sflag = c("", "spp.", "spp.", ""),
+    biovolume_mm3_per_liter = c(10, 20, 30, NA),
+    stringsAsFactors = FALSE
+  )
+}
+
+test_that("create_wide_summary returns a plain data.frame with visit columns", {
+  result <- create_wide_summary(wide_fixture(), "EAST")
+
+  expect_identical(class(result), "data.frame")
+  # Columns by date, then station; rows in order of first appearance
+  expect_named(result, c("scientific_name", "BY31_2022-01-02",
+                         "BY2_2022-01-03", "BY5_2022-01-03"))
+  expect_equal(result$scientific_name, c("Taxon B", "Taxon A spp."))
+  expect_equal(result[["BY5_2022-01-03"]], c(10, 20))
+  # A taxon absent from a visit, or without a value, is NA
+  expect_equal(result[["BY31_2022-01-02"]], c(NA, 30))
+  expect_equal(result[["BY2_2022-01-03"]], c(NA_real_, NA_real_))
+})
+
+test_that("create_wide_summary averages visits that share a date", {
+  station_summary <- rbind(
+    wide_fixture(),
+    data.frame(COAST = "EAST", STATION_NAME_SHORT = "BY5",
+               visit_date = as.Date("2022-01-03"), visit_id = "BY5_visit2",
+               name = "Taxon B", sflag = "", biovolume_mm3_per_liter = 30,
+               stringsAsFactors = FALSE)
+  )
+
+  result <- create_wide_summary(station_summary, "EAST")
+
+  expect_equal(ncol(result), 4)
+  expect_type(result[["BY5_2022-01-03"]], "double")
+  expect_equal(result[["BY5_2022-01-03"]][result$scientific_name == "Taxon B"],
+               20)
+  # Taxon A was only found during the first visit
+  expect_equal(
+    result[["BY5_2022-01-03"]][result$scientific_name == "Taxon A spp."], 20
+  )
+})
+
+test_that("create_wide_summary sums rows of one taxon within a visit", {
+  station_summary <- rbind(
+    wide_fixture(),
+    # Same display name through another name/sflag split
+    data.frame(COAST = "EAST", STATION_NAME_SHORT = "BY5",
+               visit_date = as.Date("2022-01-03"), visit_id = "BY5_visit1",
+               name = "Taxon A spp.", sflag = "", biovolume_mm3_per_liter = 5,
+               stringsAsFactors = FALSE)
+  )
+
+  result <- create_wide_summary(station_summary, "EAST")
+
+  expect_equal(
+    result[["BY5_2022-01-03"]][result$scientific_name == "Taxon A spp."], 25
+  )
+})
+
+test_that("combine_rows combines values per key in order of appearance", {
+  keys <- data.frame(a = c("x", "y", "x", "z"), b = c(1, 1, 1, 2))
+
+  summed <- combine_rows(c(1, 2, 3, NA), keys, sum)
+
+  expect_equal(summed$a, c("x", "y", "z"))
+  expect_equal(summed$value, c(4, 2, NA))
+  expect_equal(combine_rows(c(1, 2, 3, NA), keys, mean)$value, c(2, 2, NA))
 })

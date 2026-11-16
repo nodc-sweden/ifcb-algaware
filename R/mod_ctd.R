@@ -101,6 +101,58 @@ compute_region_plot_height <- function(ctd_data_full, region) {
   paste0(max(300L, n_unique * 260L), "px")
 }
 
+#' Suggested packages the CTD features need that are not installed
+#'
+#' \code{oce} reads the CNV files and \code{patchwork} lays out the CTD
+#' figures of the CTD tab and the report.
+#'
+#' @return Character vector of missing package names (empty when both are
+#'   installed).
+#' @keywords internal
+missing_ctd_packages <- function() {
+  needed <- c("oce", "patchwork")
+  installed <- vapply(needed, requireNamespace, logical(1), quietly = TRUE)
+  needed[!installed]
+}
+
+#' Does loaded CTD data belong to a cruise?
+#'
+#' CTD casts are taken at the stations of the cruise, so their dates fall
+#' within the period of the IFCB samples. A few days of slack allow for
+#' stations visited just before or after the first and last IFCB sample.
+#'
+#' @param ctd_dates Dates of the loaded CTD casts.
+#' @param sample_times Sample times of the IFCB samples of the cruise.
+#' @param buffer_days Allowed distance in days from the cruise period.
+#' @return \code{FALSE} when no CTD cast is dated within the cruise period;
+#'   \code{TRUE} otherwise, including when either side has no usable dates
+#'   (nothing can be concluded then).
+#' @keywords internal
+ctd_matches_cruise <- function(ctd_dates, sample_times, buffer_days = 7) {
+  ctd_dates <- as.Date(ctd_dates)
+  ctd_dates <- ctd_dates[!is.na(ctd_dates)]
+  sample_dates <- as.Date(sample_times)
+  sample_dates <- sample_dates[!is.na(sample_dates)]
+  if (length(ctd_dates) == 0 || length(sample_dates) == 0) return(TRUE)
+
+  any(ctd_dates >= min(sample_dates) - buffer_days &
+        ctd_dates <= max(sample_dates) + buffer_days)
+}
+
+#' Remove loaded CTD and LIMS data from the app state
+#'
+#' @param rv Reactive values (or an environment) for app state.
+#' @return \code{rv}, invisibly.
+#' @keywords internal
+clear_ctd_state <- function(rv) {
+  rv$ctd_loaded <- FALSE
+  rv$ctd_data_full <- NULL
+  rv$lims_data_full <- NULL
+  rv$ctd_data <- NULL
+  rv$lims_data <- NULL
+  invisible(rv)
+}
+
 #' CTD Module Server
 #'
 #' @param id Module namespace ID.
@@ -132,6 +184,17 @@ mod_ctd_server <- function(id, config, rv) {
         shiny::showNotification("CNV folder does not exist.", type = "error")
         return()
       }
+      missing_pkgs <- missing_ctd_packages()
+      if (length(missing_pkgs) > 0) {
+        shiny::showNotification(
+          paste0("CTD data needs the package", if (length(missing_pkgs) > 1) "s",
+                 " ", paste(missing_pkgs, collapse = " and "),
+                 ". Install with: install.packages(c(",
+                 paste0("\"", missing_pkgs, "\"", collapse = ", "), "))"),
+          type = "error", duration = NULL
+        )
+        return()
+      }
 
       shiny::withProgress(message = "Loading CTD data...", value = 0, {
         tryCatch({
@@ -139,22 +202,23 @@ mod_ctd_server <- function(id, config, rv) {
           # no matching stations, the CTD tab and the report must not keep
           # using the previous cruise's profiles as if they belonged to the
           # newly selected folder.
-          rv$ctd_loaded     <- FALSE
-          rv$ctd_data_full  <- NULL
-          rv$lims_data_full <- NULL
-          rv$ctd_data       <- NULL
-          rv$lims_data      <- NULL
+          clear_ctd_state(rv)
 
           # Load reference tables
           station_mapper    <- load_station_mapper()
           standard_stations <- load_standard_stations()
           algaware_stations <- load_algaware_stations(config$extra_stations)
 
-          # --- All standard stations (for CTD tab plots) ---
+          # Parse every CNV file once; both station matchings below reuse
+          # the result.
           shiny::incProgress(0.2, detail = "Parsing CNV files...")
+          profiles <- read_cnv_profiles(cnv_folder)
+
+          # --- All standard stations (for CTD tab plots) ---
           ctd_data_full <- read_cnv_folder_all(cnv_folder,
                                                station_mapper,
-                                               standard_stations)
+                                               standard_stations,
+                                               profiles = profiles)
 
           if (is.null(ctd_data_full) || nrow(ctd_data_full) == 0) {
             shiny::showNotification(
@@ -163,7 +227,8 @@ mod_ctd_server <- function(id, config, rv) {
           }
 
           # --- AlgAware subset (for chl map) ---
-          ctd_data <- read_cnv_folder(cnv_folder, algaware_stations)
+          ctd_data <- read_cnv_folder(cnv_folder, algaware_stations,
+                                      profiles = profiles)
 
           # --- LIMS (from uploaded file) ---
           lims_data_full <- NULL
@@ -269,9 +334,6 @@ mod_ctd_server <- function(id, config, rv) {
       regions <- active_regions()
       plot_cards <- lapply(seq_along(regions), function(i) {
         reg <- regions[[i]]
-        n_stn <- if (!is.null(rv$ctd_data_full)) {
-          sum(rv$ctd_data_full$region == reg)
-        } else { 0L }
         # Height scales with station count in this region
         ht <- compute_region_plot_height(rv$ctd_data_full, reg)
         shiny::div(

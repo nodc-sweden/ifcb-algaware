@@ -63,10 +63,6 @@ load_standard_stations <- function() {
     return(data.frame(station_name = character(0), region = character(0),
                       stringsAsFactors = FALSE))
   }
-  if (!requireNamespace("yaml", quietly = TRUE)) {
-    stop("Package 'yaml' is required to read standard_stations.yaml. ",
-         "Install it with: install.packages(\"yaml\")", call. = FALSE)
-  }
   s <- yaml::read_yaml(path)$standard_stations
   station_list <- s$station_list
   regions <- vapply(station_list, function(nm) {
@@ -146,8 +142,213 @@ match_stats_station <- function(canonical_name, chl_stats) {
 }
 
 # ---------------------------------------------------------------------------
-# CNV parsing (AlgAware-matched, for chl map)
+# CNV parsing
+#
+# A CNV file is parsed once into a station-independent profile
+# (read_cnv_profile()), which is then matched against either the AlgAware
+# stations (chlorophyll map) or the standard monitoring stations (CTD tab and
+# report figures). Loading CTD data needs both, and parsing with oce is by far
+# the slowest step, so the app reads the folder once with read_cnv_profiles()
+# and passes the result to both readers.
 # ---------------------------------------------------------------------------
+
+#' Stop with instructions when the oce package is missing
+#'
+#' @return Invisible TRUE.
+#' @keywords internal
+require_oce <- function() {
+  if (!requireNamespace("oce", quietly = TRUE)) {
+    stop("Package 'oce' is required to read CTD (.cnv) files. ",
+         "Install it with: install.packages(\"oce\")", call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
+#' Value of a "** Key: value" line in a CNV header
+#'
+#' @param header_lines Character vector of header lines.
+#' @param key Header key, e.g. \code{"Station"}.
+#' @return The trimmed value of the first matching line, or \code{NA}.
+#' @keywords internal
+cnv_header_value <- function(header_lines, key) {
+  pattern <- paste0("^\\*\\*\\s*", key, ":")
+  line <- grep(pattern, header_lines, value = TRUE)
+  if (length(line) == 0) return(NA_character_)
+  trimws(sub(paste0(pattern, "\\s*"), "", line[1]))
+}
+
+#' Read one CNV file into a station-independent profile
+#'
+#' @param file_path Path to a .cnv file.
+#' @return A list with \code{raw_station} (station name from the header),
+#'   \code{latitude}, \code{longitude}, \code{pressure_dbar} and
+#'   \code{chl_fluorescence} (vectors along the profile), \code{cruise},
+#'   \code{sample_date} and \code{file_path}; or \code{NULL} when the file
+#'   cannot be read or lacks a station, pressure or fluorescence.
+#' @keywords internal
+read_cnv_profile <- function(file_path) {
+  require_oce()
+  ctd <- tryCatch(
+    suppressWarnings(oce::read.ctd(file_path, processingLog = FALSE)),
+    error = function(e) NULL
+  )
+  if (is.null(ctd)) return(NULL)
+
+  header_lines <- ctd@metadata$header
+  if (is.null(header_lines)) header_lines <- character(0)
+  raw_station <- cnv_header_value(header_lines, "Station")
+  if (is.na(raw_station)) return(NULL)
+
+  pressure <- tryCatch(ctd[["pressure"]], error = function(e) NULL)
+  if (is.null(pressure)) return(NULL)
+
+  fluor <- tryCatch(ctd[["fluorescence"]], error = function(e) NULL)
+  if (is.null(fluor)) {
+    fluor_col <- grep("fluor|flECO|chlorophyll", names(ctd@data),
+                      ignore.case = TRUE, value = TRUE)
+    if (length(fluor_col) > 0) fluor <- ctd@data[[fluor_col[1]]]
+  }
+  if (is.null(fluor)) return(NULL)
+
+  # One position per cast; oce can return none or one per scan
+  first_or_na <- function(x) {
+    if (length(x) > 0) as.numeric(x[[1]]) else NA_real_
+  }
+  sample_date <- tryCatch({
+    time_val <- ctd[["time"]]
+    if (!is.null(time_val) && length(time_val) > 0) {
+      as.Date(time_val[1])
+    } else {
+      date_match <- regmatches(basename(file_path),
+                               regexpr("\\d{8}", basename(file_path)))
+      if (length(date_match) > 0) as.Date(date_match, "%Y%m%d") else as.Date(NA)
+    }
+  }, error = function(e) as.Date(NA))
+
+  list(
+    raw_station = enc2utf8(raw_station),
+    latitude = first_or_na(tryCatch(ctd[["latitude"]],
+                                    error = function(e) NULL)),
+    longitude = first_or_na(tryCatch(ctd[["longitude"]],
+                                     error = function(e) NULL)),
+    pressure_dbar = pressure,
+    chl_fluorescence = fluor,
+    cruise = cnv_header_value(header_lines, "Cruise"),
+    sample_date = sample_date,
+    file_path = file_path
+  )
+}
+
+#' Read every CNV file of a folder tree once
+#'
+#' @param cnv_folder Path to parent Cnv/ folder (searched recursively).
+#' @return A list of profiles from \code{read_cnv_profile()} (unreadable
+#'   files are dropped), or \code{NULL} with a warning when the folder does
+#'   not exist or holds no .cnv files.
+#' @keywords internal
+read_cnv_profiles <- function(cnv_folder) {
+  if (!dir.exists(cnv_folder)) {
+    warning("CNV folder does not exist: ", cnv_folder, call. = FALSE)
+    return(NULL)
+  }
+  cnv_files <- list.files(cnv_folder, pattern = "\\.cnv$",
+                          recursive = TRUE, full.names = TRUE)
+  if (length(cnv_files) == 0) {
+    warning("No .cnv files found in: ", cnv_folder, call. = FALSE)
+    return(NULL)
+  }
+  # Outside the per-file error handling below: a missing package must be
+  # reported as such, not as a folder without usable files.
+  require_oce()
+
+  profiles <- lapply(cnv_files, function(f) {
+    tryCatch(read_cnv_profile(f), error = function(e) NULL)
+  })
+  Filter(Negate(is.null), profiles)
+}
+
+#' Match a CNV profile to an AlgAware station
+#'
+#' @param profile A profile from \code{read_cnv_profile()}.
+#' @param algaware_stations Data frame from \code{load_algaware_stations()}.
+#' @return A data.frame with the profile and its station, or \code{NULL}
+#'   when the station is not an AlgAware station.
+#' @keywords internal
+match_cnv_algaware <- function(profile, algaware_stations) {
+  raw_station <- profile$raw_station
+  station_short <- trimws(strsplit(raw_station, "\\s+")[[1]][1])
+  aw_short <- tolower(algaware_stations$STATION_NAME_SHORT)
+
+  match_idx <- match(tolower(station_short), aw_short)
+  if (is.na(match_idx)) {
+    match_idx <- which(startsWith(tolower(raw_station), aw_short))[1]
+  }
+  if (is.na(match_idx)) return(NULL)
+
+  matched_station <- algaware_stations[match_idx, ]
+  data.frame(
+    station_short = matched_station$STATION_NAME_SHORT,
+    station_name = matched_station$STATION_NAME,
+    coast = matched_station$COAST,
+    latitude = profile$latitude,
+    longitude = profile$longitude,
+    pressure_dbar = profile$pressure_dbar,
+    chl_fluorescence = profile$chl_fluorescence,
+    cruise = profile$cruise,
+    sample_date = profile$sample_date,
+    file_path = profile$file_path,
+    stringsAsFactors = FALSE
+  )
+}
+
+#' Match a CNV profile to a standard monitoring station
+#'
+#' @param profile A profile from \code{read_cnv_profile()}.
+#' @param station_mapper Data frame from \code{load_station_mapper()}.
+#' @param standard_stations Data frame from \code{load_standard_stations()}.
+#' @return A data.frame with the profile, its canonical station name and
+#'   region, or \code{NULL} when the station is not a standard station.
+#' @keywords internal
+match_cnv_standard <- function(profile, station_mapper, standard_stations) {
+  canonical <- normalize_station_name(profile$raw_station, station_mapper,
+                                      standard_stations)
+  if (is.na(canonical)) return(NULL)
+
+  region <- standard_stations$region[
+    match(tolower(trimws(canonical)),
+          tolower(trimws(standard_stations$station_name)))
+  ]
+  if (is.na(region)) return(NULL)
+
+  data.frame(
+    canonical_name = canonical,
+    region = region,
+    latitude = profile$latitude,
+    longitude = profile$longitude,
+    pressure_dbar = profile$pressure_dbar,
+    chl_fluorescence = profile$chl_fluorescence,
+    cruise = profile$cruise,
+    sample_date = profile$sample_date,
+    file_path = profile$file_path,
+    stringsAsFactors = FALSE
+  )
+}
+
+#' Bind the profiles that match a station list
+#'
+#' @param profiles List of profiles from \code{read_cnv_profiles()}.
+#' @param match_fun Function turning one profile into a data.frame or
+#'   \code{NULL}.
+#' @return A data.frame, or \code{NULL} when no profile matches.
+#' @keywords internal
+bind_matched_profiles <- function(profiles, match_fun) {
+  matched <- lapply(profiles, function(profile) {
+    tryCatch(match_fun(profile), error = function(e) NULL)
+  })
+  matched <- Filter(Negate(is.null), matched)
+  if (length(matched) == 0) return(NULL)
+  do.call(rbind, matched)
+}
 
 #' Parse a single CNV file (AlgAware-matched)
 #'
@@ -157,114 +358,10 @@ match_stats_station <- function(canonical_name, chl_stats) {
 #'   station is unmatched.
 #' @keywords internal
 parse_single_cnv <- function(file_path, algaware_stations) {
-  if (!requireNamespace("oce", quietly = TRUE)) {
-    stop("Package 'oce' is required to parse CNV files. ",
-         "Install it with: install.packages(\"oce\")", call. = FALSE)
-  }
-  ctd <- tryCatch(
-    suppressWarnings(oce::read.ctd(file_path, processingLog = FALSE)),
-    error = function(e) NULL
-  )
-  if (is.null(ctd)) return(NULL)
-
-  header_lines <- ctd@metadata$header
-  if (is.null(header_lines)) header_lines <- character(0)
-  station_line <- grep("^\\*\\*\\s*Station:", header_lines, value = TRUE)
-  if (length(station_line) == 0) return(NULL)
-
-  raw_station <- enc2utf8(trimws(sub("^\\*\\*\\s*Station:\\s*", "",
-                                     station_line[1])))
-  station_short <- trimws(strsplit(raw_station, "\\s+")[[1]][1])
-
-  match_idx <- match(tolower(station_short),
-                     tolower(algaware_stations$STATION_NAME_SHORT))
-  if (is.na(match_idx)) {
-    aw_short <- tolower(algaware_stations$STATION_NAME_SHORT)
-    match_idx <- which(vapply(aw_short, function(s) {
-      startsWith(tolower(raw_station), s)
-    }, logical(1)))[1]
-  }
-  if (is.na(match_idx) || length(match_idx) == 0) return(NULL)
-
-  matched_station <- algaware_stations[match_idx, ]
-
-  lat <- tryCatch(ctd[["latitude"]], error = function(e) NA_real_)
-  lon <- tryCatch(ctd[["longitude"]], error = function(e) NA_real_)
-  pressure <- tryCatch(ctd[["pressure"]], error = function(e) NULL)
-  if (is.null(pressure)) return(NULL)
-
-  fluor <- tryCatch(ctd[["fluorescence"]], error = function(e) NULL)
-  if (is.null(fluor)) {
-    data_names <- names(ctd@data)
-    fluor_col <- grep("fluor|flECO|chlorophyll", data_names,
-                      ignore.case = TRUE, value = TRUE)
-    if (length(fluor_col) > 0) fluor <- ctd@data[[fluor_col[1]]]
-  }
-  if (is.null(fluor)) return(NULL)
-
-  cruise_line <- grep("^\\*\\*\\s*Cruise:", header_lines, value = TRUE)
-  cruise <- if (length(cruise_line) > 0) {
-    trimws(sub("^\\*\\*\\s*Cruise:\\s*", "", cruise_line[1]))
-  } else {
-    NA_character_
-  }
-
-  sample_date <- tryCatch({
-    time_val <- ctd[["time"]]
-    if (!is.null(time_val) && length(time_val) > 0) {
-      as.Date(time_val[1])
-    } else {
-      date_match <- regmatches(basename(file_path),
-                               regexpr("\\d{8}", basename(file_path)))
-      if (length(date_match) > 0) as.Date(date_match, "%Y%m%d") else NA
-    }
-  }, error = function(e) NA)
-
-  data.frame(
-    station_short = matched_station$STATION_NAME_SHORT,
-    station_name = matched_station$STATION_NAME,
-    coast = matched_station$COAST,
-    latitude = lat,
-    longitude = lon,
-    pressure_dbar = pressure,
-    chl_fluorescence = fluor,
-    cruise = cruise,
-    sample_date = sample_date,
-    file_path = file_path,
-    stringsAsFactors = FALSE
-  )
+  profile <- read_cnv_profile(file_path)
+  if (is.null(profile)) return(NULL)
+  match_cnv_algaware(profile, algaware_stations)
 }
-
-#' Parse all CNV files from a folder tree (AlgAware-matched, for chl map)
-#'
-#' @param cnv_folder Path to parent Cnv/ folder (searched recursively).
-#' @param algaware_stations Data frame from \code{load_algaware_stations()}.
-#' @return A data.frame or NULL.
-#' @export
-read_cnv_folder <- function(cnv_folder, algaware_stations) {
-  if (!dir.exists(cnv_folder)) {
-    warning("CNV folder does not exist: ", cnv_folder, call. = FALSE)
-    return(NULL)
-  }
-
-  cnv_files <- list.files(cnv_folder, pattern = "\\.cnv$",
-                          recursive = TRUE, full.names = TRUE)
-  if (length(cnv_files) == 0) {
-    warning("No .cnv files found in: ", cnv_folder, call. = FALSE)
-    return(NULL)
-  }
-
-  results <- lapply(cnv_files, function(f) {
-    tryCatch(parse_single_cnv(f, algaware_stations), error = function(e) NULL)
-  })
-  results <- results[!vapply(results, is.null, logical(1))]
-  if (length(results) == 0) return(NULL)
-  do.call(rbind, results)
-}
-
-# ---------------------------------------------------------------------------
-# CNV parsing (all standard stations, for CTD plots)
-# ---------------------------------------------------------------------------
 
 #' Parse a single CNV file using station mapper and standard stations
 #'
@@ -275,77 +372,26 @@ read_cnv_folder <- function(cnv_folder, algaware_stations) {
 #'   or NULL if parsing fails or station cannot be matched.
 #' @keywords internal
 parse_single_cnv_all <- function(file_path, station_mapper, standard_stations) {
-  if (!requireNamespace("oce", quietly = TRUE)) {
-    stop("Package 'oce' is required to parse CNV files. ",
-         "Install it with: install.packages(\"oce\")", call. = FALSE)
-  }
-  ctd <- tryCatch(
-    suppressWarnings(oce::read.ctd(file_path, processingLog = FALSE)),
-    error = function(e) NULL
-  )
-  if (is.null(ctd)) return(NULL)
+  profile <- read_cnv_profile(file_path)
+  if (is.null(profile)) return(NULL)
+  match_cnv_standard(profile, station_mapper, standard_stations)
+}
 
-  header_lines <- ctd@metadata$header
-  if (is.null(header_lines)) header_lines <- character(0)
-  station_line <- grep("^\\*\\*\\s*Station:", header_lines, value = TRUE)
-  if (length(station_line) == 0) return(NULL)
-
-  raw_station <- enc2utf8(trimws(sub("^\\*\\*\\s*Station:\\s*", "",
-                                     station_line[1])))
-
-  canonical <- normalize_station_name(raw_station, station_mapper,
-                                      standard_stations)
-  if (is.na(canonical)) return(NULL)
-
-  region_idx <- match(tolower(trimws(canonical)),
-                      tolower(trimws(standard_stations$station_name)))
-  region <- if (!is.na(region_idx)) standard_stations$region[region_idx] else NA_character_
-  if (is.na(region)) return(NULL)
-
-  lat <- tryCatch(ctd[["latitude"]], error = function(e) NA_real_)
-  lon <- tryCatch(ctd[["longitude"]], error = function(e) NA_real_)
-  pressure <- tryCatch(ctd[["pressure"]], error = function(e) NULL)
-  if (is.null(pressure)) return(NULL)
-
-  fluor <- tryCatch(ctd[["fluorescence"]], error = function(e) NULL)
-  if (is.null(fluor)) {
-    data_names <- names(ctd@data)
-    fluor_col <- grep("fluor|flECO|chlorophyll", data_names,
-                      ignore.case = TRUE, value = TRUE)
-    if (length(fluor_col) > 0) fluor <- ctd@data[[fluor_col[1]]]
-  }
-  if (is.null(fluor)) return(NULL)
-
-  cruise_line <- grep("^\\*\\*\\s*Cruise:", header_lines, value = TRUE)
-  cruise <- if (length(cruise_line) > 0) {
-    trimws(sub("^\\*\\*\\s*Cruise:\\s*", "", cruise_line[1]))
-  } else {
-    NA_character_
-  }
-
-  sample_date <- tryCatch({
-    time_val <- ctd[["time"]]
-    if (!is.null(time_val) && length(time_val) > 0) {
-      as.Date(time_val[1])
-    } else {
-      date_match <- regmatches(basename(file_path),
-                               regexpr("\\d{8}", basename(file_path)))
-      if (length(date_match) > 0) as.Date(date_match, "%Y%m%d") else NA
-    }
-  }, error = function(e) NA)
-
-  data.frame(
-    canonical_name = canonical,
-    region = region,
-    latitude = if (length(lat) > 0) lat[[1]] else NA_real_,
-    longitude = if (length(lon) > 0) lon[[1]] else NA_real_,
-    pressure_dbar = pressure,
-    chl_fluorescence = fluor,
-    cruise = cruise,
-    sample_date = sample_date,
-    file_path = file_path,
-    stringsAsFactors = FALSE
-  )
+#' Parse all CNV files from a folder tree (AlgAware-matched, for chl map)
+#'
+#' @param cnv_folder Path to parent Cnv/ folder (searched recursively).
+#' @param algaware_stations Data frame from \code{load_algaware_stations()}.
+#' @param profiles Optional list of already parsed profiles of
+#'   \code{cnv_folder}, to avoid parsing the files again. \code{NULL}
+#'   (default) reads the folder.
+#' @return A data.frame or NULL.
+#' @export
+read_cnv_folder <- function(cnv_folder, algaware_stations, profiles = NULL) {
+  if (is.null(profiles)) profiles <- read_cnv_profiles(cnv_folder)
+  if (is.null(profiles)) return(NULL)
+  bind_matched_profiles(profiles, function(profile) {
+    match_cnv_algaware(profile, algaware_stations)
+  })
 }
 
 #' Parse all CNV files from a folder tree (all standard stations)
@@ -357,28 +403,20 @@ parse_single_cnv_all <- function(file_path, station_mapper, standard_stations) {
 #' @param cnv_folder Path to parent Cnv/ folder (searched recursively).
 #' @param station_mapper Data frame from \code{load_station_mapper()}.
 #' @param standard_stations Data frame from \code{load_standard_stations()}.
+#' @param profiles Optional list of already parsed profiles of
+#'   \code{cnv_folder}, to avoid parsing the files again. \code{NULL}
+#'   (default) reads the folder.
 #' @return A data.frame with columns: canonical_name, region, latitude,
 #'   longitude, pressure_dbar, chl_fluorescence, cruise, sample_date,
 #'   file_path. Returns NULL if no valid files found.
 #' @export
-read_cnv_folder_all <- function(cnv_folder, station_mapper, standard_stations) {
-  if (!dir.exists(cnv_folder)) {
-    warning("CNV folder does not exist: ", cnv_folder, call. = FALSE)
-    return(NULL)
-  }
-  cnv_files <- list.files(cnv_folder, pattern = "\\.cnv$",
-                          recursive = TRUE, full.names = TRUE)
-  if (length(cnv_files) == 0) {
-    warning("No .cnv files found in: ", cnv_folder, call. = FALSE)
-    return(NULL)
-  }
-  results <- lapply(cnv_files, function(f) {
-    tryCatch(parse_single_cnv_all(f, station_mapper, standard_stations),
-             error = function(e) NULL)
+read_cnv_folder_all <- function(cnv_folder, station_mapper, standard_stations,
+                                profiles = NULL) {
+  if (is.null(profiles)) profiles <- read_cnv_profiles(cnv_folder)
+  if (is.null(profiles)) return(NULL)
+  bind_matched_profiles(profiles, function(profile) {
+    match_cnv_standard(profile, station_mapper, standard_stations)
   })
-  results <- results[!vapply(results, is.null, logical(1))]
-  if (length(results) == 0) return(NULL)
-  do.call(rbind, results)
 }
 
 # ---------------------------------------------------------------------------
@@ -545,10 +583,13 @@ read_lims_data_all <- function(lims_path, station_mapper, standard_stations) {
   raw <- raw[!is.na(raw$chl_value) & !is.na(raw$DEPH), ]
   if (nrow(raw) == 0) return(NULL)
 
-  # Normalize STATN column
-  raw$canonical_name <- vapply(raw$STATN, function(nm) {
+  # Normalize STATN column. A LIMS export repeats each station name on every
+  # depth and date, so normalise the distinct names only.
+  station_names <- unique(raw$STATN)
+  canonical <- vapply(station_names, function(nm) {
     normalize_station_name(nm, station_mapper, standard_stations)
-  }, character(1L))
+  }, character(1L), USE.NAMES = FALSE)
+  raw$canonical_name <- canonical[match(raw$STATN, station_names)]
 
   raw <- raw[!is.na(raw$canonical_name), ]
   if (nrow(raw) == 0) return(NULL)

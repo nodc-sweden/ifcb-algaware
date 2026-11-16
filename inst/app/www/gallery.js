@@ -112,12 +112,22 @@ $(document).ready(function() {
     var relX = e.pageX - containerOffset.left;
     var relY = e.pageY - containerOffset.top;
 
+    // Tall images are drawn smaller than their pixel size (max-height in
+    // styles.css), so a distance on screen covers more image pixels than it
+    // looks. Without this factor, anything larger than the thumbnail height
+    // measured too short.
+    var imageScale = 1;
+    if (this.naturalHeight > 0 && this.clientHeight > 0) {
+      imageScale = this.naturalHeight / this.clientHeight;
+    }
+
     measureStart = {
       x: e.pageX,
       y: e.pageY,
       relX: relX,
       relY: relY,
-      containerOffset: containerOffset
+      containerOffset: containerOffset,
+      imageScale: imageScale
     };
 
     measureLine = $('<svg class="measure-line-svg" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:99;overflow:visible;"><line class="measure-line" stroke="#ff0000" stroke-width="2" stroke-dasharray="4,2"/><circle class="measure-start" r="4" fill="#ff0000"/><circle class="measure-end" r="4" fill="#ff0000"/></svg>');
@@ -141,7 +151,8 @@ $(document).ready(function() {
 
     var dx = e.pageX - measureStart.x;
     var dy = e.pageY - measureStart.y;
-    var pixelDist = Math.sqrt(dx*dx + dy*dy);
+    // Distance in pixels of the image itself, not of the screen
+    var pixelDist = Math.sqrt(dx*dx + dy*dy) * measureStart.imageScale;
     var microns = pixelDist / pixelsPerMicron;
 
     if (!measureLabel) {

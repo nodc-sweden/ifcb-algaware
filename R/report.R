@@ -159,7 +159,6 @@ generate_report <- function(output_path, station_summary,
   left_pp <- officer::fp_par(text.align = "left")
 
   if (is.null(phyto_groups) &&
-      requireNamespace("SHARK4R", quietly = TRUE) &&
       !is.null(station_summary) && nrow(station_summary) > 0) {
     taxa <- unique(station_summary[, c("name", "AphiaID")])
     taxa <- taxa[!is.na(taxa$name), ]

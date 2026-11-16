@@ -562,35 +562,6 @@ test_that("download functions pass tuning to iRfcb", {
 
 # ---- Class thresholds ----
 
-# Copy the real H5 fixture into a fresh temp dir; skips when unavailable.
-copy_h5_fixture <- function(prefix) {
-  h5_path <- testthat::test_path("test_data",
-                                  "D20250714T110535_IFCB134_class.h5")
-  skip_if_not(file.exists(h5_path), "Test H5 file not available")
-  skip_if_not_installed("hdf5r")
-  tmp_dir <- file.path(tempdir(), paste0(prefix, Sys.getpid()))
-  dir.create(tmp_dir, showWarnings = FALSE)
-  file.copy(h5_path, tmp_dir)
-  tmp_dir
-}
-
-# Write a minimal synthetic H5 classification file. Datasets set to NULL
-# are left out.
-write_test_h5 <- function(path, class_labels = c("A", "B"),
-                          thresholds = c(0.5, 0.5),
-                          class_name_auto = c("A", "B", "A")) {
-  scores <- matrix(c(0.9, 0.1, 0.2, 0.8, 0.6, 0.4), nrow = 2)
-  h5 <- hdf5r::H5File$new(path, "w")
-  on.exit(h5$close_all(), add = TRUE)
-  h5[["roi_numbers"]] <- 1:3
-  h5[["class_name"]] <- c("A", "B", "A")
-  h5[["output_scores"]] <- scores
-  if (!is.null(class_labels)) h5[["class_labels"]] <- class_labels
-  if (!is.null(thresholds)) h5[["thresholds"]] <- thresholds
-  if (!is.null(class_name_auto)) h5[["class_name_auto"]] <- class_name_auto
-  invisible(path)
-}
-
 test_that("read_h5_classifications reads class_auto from the H5 file", {
   tmp_dir <- copy_h5_fixture("h5_auto_")
   on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
@@ -697,26 +668,6 @@ test_that("read_thresholds returns NULL for an empty directory", {
 
   expect_null(read_thresholds(tmp_dir))
 })
-
-# ifcb-classify writes an H5 file without any datasets for a bin with no
-# images, and a 1 x n_classes score matrix for a bin with a single image.
-write_empty_h5 <- function(path) {
-  h5 <- hdf5r::H5File$new(path, "w")
-  h5$close_all()
-  invisible(path)
-}
-
-write_single_roi_h5 <- function(path) {
-  h5 <- hdf5r::H5File$new(path, "w")
-  on.exit(h5$close_all(), add = TRUE)
-  h5[["roi_numbers"]] <- 7L
-  h5[["class_name"]] <- "B"
-  h5[["class_name_auto"]] <- "B"
-  h5[["class_labels"]] <- c("A", "B")
-  h5[["thresholds"]] <- c(0.5, 0.5)
-  h5[["output_scores"]] <- matrix(c(0.3, 0.7), nrow = 2)
-  invisible(path)
-}
 
 test_that("read_h5_classifications skips empty H5 files without warning", {
   skip_if_not_installed("hdf5r")
@@ -832,4 +783,108 @@ test_that("source folders are not read when no classification path is set", {
   dir.create(local_dir)
 
   expect_equal(nrow(read_h5_classifications(local_dir, sample_id)), 0)
+})
+
+# ---- Image counts from fetched metadata ----
+
+image_count_metadata <- function() {
+  data.frame(
+    pid = paste0("D2022010", 1:5, "T000000_IFCB134"),
+    sample_time = as.POSIXct(paste0("2022-01-0", 1:5, " 12:00:00"),
+                             tz = "UTC"),
+    latitude = c(56, 57, NA, 0, 58), longitude = c(12, 11, 12, 0, 11),
+    n_images = c(100L, 200L, 300L, 400L, 500L),
+    ml_analyzed = c(5, 4.5, 5, 5, 4),
+    cruise = "C1", stringsAsFactors = FALSE
+  )
+}
+
+test_that("image_counts_from_metadata keeps the period and valid positions", {
+  result <- image_counts_from_metadata(image_count_metadata(),
+                                       "2022-01-01", "2022-01-04")
+
+  expect_named(result, c("pid", "sample_time", "latitude", "longitude",
+                         "n_images", "ml_analyzed"))
+  # Day 5 is outside the period; days 3 and 4 lack a valid position
+  expect_equal(result$pid, paste0("D2022010", 1:2, "T000000_IFCB134"))
+  expect_equal(result$n_images, c(100L, 200L))
+})
+
+test_that("image_counts_from_metadata includes the whole last day", {
+  metadata <- image_count_metadata()
+  metadata$sample_time[2] <- as.POSIXct("2022-01-02 23:59:00", tz = "UTC")
+
+  result <- image_counts_from_metadata(metadata, "2022-01-02", "2022-01-02")
+
+  expect_equal(result$n_images, 200L)
+})
+
+test_that("image_counts_from_metadata returns NULL when columns are missing", {
+  metadata <- image_count_metadata()
+
+  expect_null(image_counts_from_metadata(NULL, "2022-01-01", "2022-01-02"))
+  expect_null(image_counts_from_metadata(
+    metadata[, setdiff(names(metadata), "n_images")],
+    "2022-01-01", "2022-01-02"
+  ))
+  expect_null(image_counts_from_metadata(
+    metadata[, setdiff(names(metadata), "sample_time")],
+    "2022-01-01", "2022-01-02"
+  ))
+})
+
+test_that("cruise_image_counts does not ask the dashboard again", {
+  local_mocked_bindings(
+    fetch_image_counts = function(...) stop("the dashboard was requested")
+  )
+  times <- as.POSIXct(c("2022-01-02 08:00", "2022-01-01 09:00"), tz = "UTC")
+
+  result <- cruise_image_counts(image_count_metadata(), "https://x.se",
+                                "ds", times)
+
+  expect_equal(result$n_images, c(100L, 200L))
+})
+
+test_that("cruise_image_counts falls back to the dashboard", {
+  requested <- NULL
+  local_mocked_bindings(
+    fetch_image_counts = function(dashboard_url, dataset_name, start_date,
+                                  end_date) {
+      requested <<- c(as.character(start_date), as.character(end_date))
+      data.frame(pid = "x")
+    }
+  )
+  times <- as.POSIXct(c("2022-01-02 08:00", "2022-01-01 09:00"), tz = "UTC")
+  metadata <- image_count_metadata()
+  metadata$ml_analyzed <- NULL
+
+  result <- cruise_image_counts(metadata, "https://x.se", "ds", times)
+
+  expect_equal(result$pid, "x")
+  expect_equal(requested, c("2022-01-01", "2022-01-02"))
+})
+
+test_that("copy_classification_files looks up the year folders once per year", {
+  src <- withr::local_tempdir()
+  dest <- withr::local_tempdir()
+  samples <- c(paste0("D2022010", 1:4, "T000000_IFCB134"),
+               "D20230101T000000_IFCB134")
+  for (year in c("2022", "2023")) {
+    dir.create(file.path(src, paste0("class", year, "_v3")))
+  }
+  for (samp in samples) {
+    writeBin(raw(1), file.path(src, paste0("class", substr(samp, 2, 5), "_v3"),
+                               paste0(samp, "_class.h5")))
+  }
+  globs <- 0L
+  mockery::stub(copy_classification_files, "Sys.glob", function(...) {
+    globs <<- globs + 1L
+    base::Sys.glob(...)
+  })
+
+  copied <- copy_classification_files(src, samples, dest)
+
+  expect_equal(globs, 2L)
+  expect_setequal(basename(copied), paste0(samples, "_class.h5"))
+  expect_true(all(file.exists(file.path(dest, paste0(samples, "_class.h5")))))
 })

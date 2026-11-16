@@ -42,7 +42,6 @@ default_settings <- function() {
     dashboard_url = "",
     dashboard_dataset = "",
     classification_path = "",
-    raw_data_path = "",
     ferrybox_path = "",
     local_storage_path = file.path(getwd(), "algaware_data"),
     db_folder = "",
@@ -78,27 +77,46 @@ as_utf8_columns <- function(df) {
   df
 }
 
+# The SHARK station register read during this R session. It ships inside
+# SHARK4R and does not change while the app runs, but reading its ~10 000
+# rows takes a noticeable moment and happened on every summary update,
+# station match and microscopy upload.
+.station_cache <- new.env(parent = emptyenv())
+
 #' Load SHARK station bundle (internal wrapper)
 #'
 #' Wraps the internal \code{SHARK4R:::load_station_bundle()} call to
-#' centralise the dependency and provide a fallback.
+#' centralise the dependency and provide a fallback. The register is read
+#' once per R session; a failed read is not cached, so it is tried again on
+#' the next call.
 #'
 #' @param verbose Passed to \code{load_station_bundle}.
 #' @return A data.frame of SHARK stations, or an empty data.frame on failure.
 #' @keywords internal
 load_shark_stations <- function(verbose = FALSE) {
-  if (!requireNamespace("SHARK4R", quietly = TRUE)) {
-    warning("Package 'SHARK4R' is required for station data.", call. = FALSE)
-    return(data.frame(STATION_NAME = character(0)))
-  }
-  tryCatch(
-    SHARK4R:::load_station_bundle(verbose = verbose),
+  if (!is.null(.station_cache$stations)) return(.station_cache$stations)
+
+  stations <- tryCatch(
+    read_shark_station_bundle(verbose = verbose),
     error = function(e) {
       warning("Failed to load SHARK station bundle: ", e$message,
               call. = FALSE)
-      data.frame(STATION_NAME = character(0))
+      NULL
     }
   )
+  if (is.null(stations)) return(data.frame(STATION_NAME = character(0)))
+
+  .station_cache$stations <- stations
+  stations
+}
+
+#' Read the SHARK station register from SHARK4R
+#'
+#' @param verbose Passed to \code{load_station_bundle}.
+#' @return A data.frame of SHARK stations.
+#' @keywords internal
+read_shark_station_bundle <- function(verbose = FALSE) {
+  SHARK4R:::load_station_bundle(verbose = verbose)
 }
 
 #' Load persistent settings

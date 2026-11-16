@@ -96,10 +96,6 @@ call_claude <- function(system_prompt, user_prompt,
 build_claude_request <- function(system_prompt, user_prompt,
                                  model = llm_model_name("claude"),
                                  temperature = NULL) {
-  if (!requireNamespace("httr2", quietly = TRUE)) {
-    stop("Package 'httr2' is required for LLM API calls. ",
-         "Install it with: install.packages(\"httr2\")", call. = FALSE)
-  }
   api_key <- Sys.getenv("ANTHROPIC_API_KEY", "")
   if (!nzchar(api_key)) {
     stop("ANTHROPIC_API_KEY environment variable is not set.", call. = FALSE)
@@ -175,10 +171,6 @@ call_openai <- function(system_prompt, user_prompt,
 build_openai_request <- function(system_prompt, user_prompt,
                                  model = llm_model_name("openai"),
                                  temperature = 0.3) {
-  if (!requireNamespace("httr2", quietly = TRUE)) {
-    stop("Package 'httr2' is required for LLM API calls. ",
-         "Install it with: install.packages(\"httr2\")", call. = FALSE)
-  }
   api_key <- Sys.getenv("OPENAI_API_KEY", "")
   if (!nzchar(api_key)) {
     stop("OPENAI_API_KEY environment variable is not set.", call. = FALSE)
@@ -221,10 +213,6 @@ build_openai_request <- function(system_prompt, user_prompt,
 call_gemini <- function(system_prompt, user_prompt,
                         model = llm_model_name("gemini"),
                         temperature = 0.3) {
-  if (!requireNamespace("httr2", quietly = TRUE)) {
-    stop("Package 'httr2' is required for LLM API calls. ",
-         "Install it with: install.packages(\"httr2\")", call. = FALSE)
-  }
   api_key <- Sys.getenv("GEMINI_API_KEY", "")
   if (!nzchar(api_key)) {
     stop("GEMINI_API_KEY environment variable is not set.", call. = FALSE)

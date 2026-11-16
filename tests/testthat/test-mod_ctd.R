@@ -105,3 +105,69 @@ test_that("compute_region_plot_height only counts stations in target region", {
   expect_equal(compute_region_plot_height(df, "North"), "520px")
   expect_equal(compute_region_plot_height(df, "South"), "520px")
 })
+
+# ---------------------------------------------------------------------------
+# ctd_matches_cruise / clear_ctd_state
+# ---------------------------------------------------------------------------
+
+test_that("ctd_matches_cruise accepts casts taken during the cruise", {
+  samples <- as.POSIXct(c("2026-03-10 08:00", "2026-03-16 20:00"), tz = "UTC")
+
+  expect_true(ctd_matches_cruise(as.Date("2026-03-13"), samples))
+  # A station visited just before the first IFCB sample
+  expect_true(ctd_matches_cruise(as.Date("2026-03-05"), samples))
+  expect_true(ctd_matches_cruise(as.Date(c("2025-01-01", "2026-03-12")),
+                                 samples))
+})
+
+test_that("ctd_matches_cruise rejects casts from another cruise", {
+  samples <- as.POSIXct(c("2026-03-10 08:00", "2026-03-16 20:00"), tz = "UTC")
+
+  expect_false(ctd_matches_cruise(as.Date(c("2026-02-10", "2026-02-14")),
+                                  samples))
+  expect_false(ctd_matches_cruise(as.Date("2026-04-20"), samples))
+  expect_true(ctd_matches_cruise(as.Date("2026-03-20"), samples,
+                                 buffer_days = 7))
+  expect_false(ctd_matches_cruise(as.Date("2026-03-20"), samples,
+                                  buffer_days = 2))
+})
+
+test_that("ctd_matches_cruise cannot reject without dates", {
+  samples <- as.POSIXct("2026-03-10 08:00", tz = "UTC")
+
+  expect_true(ctd_matches_cruise(as.Date(NA), samples))
+  expect_true(ctd_matches_cruise(NULL, samples))
+  expect_true(ctd_matches_cruise(as.Date("2020-01-01"),
+                                 as.POSIXct(NA, tz = "UTC")))
+})
+
+test_that("clear_ctd_state removes CTD and LIMS data", {
+  rv <- new.env()
+  rv$ctd_loaded <- TRUE
+  rv$ctd_data <- rv$ctd_data_full <- data.frame(x = 1)
+  rv$lims_data <- rv$lims_data_full <- data.frame(x = 1)
+  rv$chl_stats <- "kept"
+
+  clear_ctd_state(rv)
+
+  expect_false(rv$ctd_loaded)
+  expect_null(rv$ctd_data)
+  expect_null(rv$ctd_data_full)
+  expect_null(rv$lims_data)
+  expect_null(rv$lims_data_full)
+  expect_equal(rv$chl_stats, "kept")
+})
+
+test_that("missing_ctd_packages lists the CTD packages that are not installed", {
+  local_mocked_bindings(
+    requireNamespace = function(package, ...) package != "oce",
+    .package = "base"
+  )
+  expect_equal(missing_ctd_packages(), "oce")
+})
+
+test_that("missing_ctd_packages is empty when everything is installed", {
+  local_mocked_bindings(requireNamespace = function(package, ...) TRUE,
+                        .package = "base")
+  expect_equal(missing_ctd_packages(), character(0))
+})

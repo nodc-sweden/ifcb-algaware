@@ -12,8 +12,12 @@ collect_ferrybox_data(sample_times, ferrybox_path)
 \item{ferrybox_path}{Path to ferrybox data folder.}
 }
 \value{
-A data.frame with chlorophyll and other measurements per timestamp.
+A data.frame with chlorophyll and other measurements per timestamp
+(zero rows when no ferrybox data is available).
 }
 \description{
-Collect ferrybox data for station visits
+A ferrybox folder that cannot be used -- it does not exist, or holds no
+file covering the sample times, as for a cruise whose ferrybox data has
+not been delivered yet -- gives a warning and an empty result rather than
+an error, so that missing chlorophyll never stops a cruise from loading.
 }

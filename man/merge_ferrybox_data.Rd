@@ -14,14 +14,16 @@ merge_ferrybox_data(config, matched, station_summary)
 \item{station_summary}{Aggregated station data to receive \code{chl_mean}.}
 }
 \value{
-A list with \code{station_summary}, \code{chl_summary}, and
-\code{ferrybox_data} fields.
+A list with \code{station_summary}, \code{chl_summary},
+\code{ferrybox_data} and \code{notes} (character vector of problems
+to show the user, usually empty).
 }
 \description{
 Fetches ferrybox data for the cruise sample timestamps, extracts
 chlorophyll fluorescence (parameter 8063, QC-approved values only),
 and computes a per-station mean that is merged into \code{station_summary}.
-Returns an empty data frame (no error) when the ferrybox path is not
-configured or no matching data is found.
+Ferrybox data that is not configured, not found or unreadable leaves
+\code{station_summary} as it is; the reasons are returned as
+\code{notes} instead of stopping the load.
 }
 \keyword{internal}

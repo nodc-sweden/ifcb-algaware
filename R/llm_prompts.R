@@ -262,13 +262,8 @@ format_station_data_for_prompt <- function(station_data, taxa_lookup = NULL,
   )
 
   # Identify HAB species (using display names)
-  hab_species <- character(0)
-  if (!is.null(taxa_lookup) && "HAB" %in% names(taxa_lookup)) {
-    sflag_lu <- if ("sflag" %in% names(taxa_lookup)) taxa_lookup$sflag else ""
-    sflag_lu[is.na(sflag_lu)] <- ""
-    hab_display <- trimws(paste(taxa_lookup$name, sflag_lu))[taxa_lookup$HAB == TRUE]
-    hab_species <- intersect(station_data$display_name, hab_display)
-  }
+  hab_species <- intersect(station_data$display_name,
+                           get_hab_species(taxa_lookup))
 
   # Build a named numeric vector: display_name -> warning_level threshold (cells/L)
   # Only includes taxa that have a non-NA warning_level in taxa_lookup.
@@ -418,12 +413,7 @@ format_cruise_summary_for_prompt <- function(station_summary, taxa_lookup = NULL
   visits <- visits[order(visits$COAST, visits$visit_date), ]
 
   # HAB species lookup (using display names)
-  hab_species <- character(0)
-  if (!is.null(taxa_lookup) && "HAB" %in% names(taxa_lookup)) {
-    sflag_lu <- if ("sflag" %in% names(taxa_lookup)) taxa_lookup$sflag else ""
-    sflag_lu[is.na(sflag_lu)] <- ""
-    hab_species <- trimws(paste(taxa_lookup$name, sflag_lu))[taxa_lookup$HAB == TRUE]
-  }
+  hab_species <- get_hab_species(taxa_lookup)
 
   # Warning level lookup: named numeric vector display_name -> threshold (cells/L)
   warning_thresholds <- numeric(0)

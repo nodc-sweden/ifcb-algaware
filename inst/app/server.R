@@ -26,7 +26,6 @@ server <- function(input, output, session) {
     classifications_all      = NULL,     # Full working copy across all samples
     classifications          = NULL,     # Working copy (mutated by validation)
     classifications_original = NULL,     # Immutable snapshot at load time (for import reset)
-    invalidated_classes = character(0),  # Classes marked as non-biological
     taxa_lookup         = NULL,          # Mapping: class_name -> scientific name
     station_summary     = NULL,          # Aggregated biovolume per station/taxon
     baltic_wide         = NULL,          # Wide-format summary for Baltic region
@@ -144,100 +143,25 @@ server <- function(input, output, session) {
                                 session = session)
   }, ignoreInit = TRUE)
 
-  compute_ferrybox_summary <- function(matched_metadata, ferrybox_data) {
-    if (is.null(matched_metadata) || nrow(matched_metadata) == 0 ||
-        is.null(ferrybox_data) || nrow(ferrybox_data) == 0 ||
-        !"chl" %in% names(ferrybox_data)) {
-      return(NULL)
-    }
-
-    matched_fb <- merge(
-      matched_metadata[, c("pid", "STATION_NAME", "sample_time")],
-      ferrybox_data[, c("timestamp", "chl")],
-      by.x = "sample_time",
-      by.y = "timestamp",
-      all.x = TRUE
-    )
-
-    if (nrow(matched_fb) == 0) {
-      return(NULL)
-    }
-
-    chl_summary <- stats::aggregate(
-      chl ~ STATION_NAME,
-      data = matched_fb,
-      FUN = function(x) {
-        vals <- x[!is.na(x)]
-        if (length(vals) == 0) NA_real_ else mean(vals)
-      },
-      na.action = stats::na.pass
-    )
-    names(chl_summary)[names(chl_summary) == "chl"] <- "chl_mean"
-
-    # No valid chlorophyll anywhere: return NULL so the column is omitted
-    # entirely rather than merged in as all-NA.
-    if (!any(!is.na(chl_summary$chl_mean))) {
-      return(NULL)
-    }
-
-    chl_summary
-  }
-
+  # Recompute the station summaries from the working classifications (in
+  # memory, from the per-ROI cache built at load time). A failure leaves
+  # rv$summaries_stale set, so the tab-switch observer below retries once the
+  # underlying problem is fixed.
   recompute_summaries <- function() {
     id <- showNotification("Updating summaries...", type = "message",
                            duration = NULL, closeButton = FALSE)
     on.exit(removeNotification(id), add = TRUE)
 
-    if (is.null(rv$matched_metadata) || nrow(rv$matched_metadata) == 0 ||
-        is.null(rv$classifications) || nrow(rv$classifications) == 0) {
-      rv$ferrybox_chl <- NULL
-      rv$station_summary <- NULL
-      rv$baltic_wide <- data.frame(scientific_name = character(0))
-      rv$westcoast_wide <- data.frame(scientific_name = character(0))
-      rv$summaries_stale <- FALSE
-      return(invisible(NULL))
-    }
-
-    # Mark stale before doing the work: it is cleared only when the
-    # computation succeeds, so a failure (e.g. a missing feature file) leaves
-    # the flag TRUE and the tab-switch observer below retries once the
-    # underlying problem is fixed. Previously an error killed the observer
-    # with summaries still describing the old sample set and no retry path.
-    rv$summaries_stale <- TRUE
-
-    tryCatch({
-      non_bio <- parse_non_bio_classes(config$non_biological_classes)
-      taxa_lookup <- merge_custom_taxa(rv$taxa_lookup, rv$custom_classes)
-
-      # In-memory recomputation from the per-ROI cache built at load time;
-      # falls back to re-reading feature/.hdr files only without a cache.
-      biovolume_data <- recompute_biovolume_data(
-        rv, config, taxa_lookup, non_bio
-      )
-
-      station_summary <- aggregate_station_data(
-        biovolume_data, rv$matched_metadata
-      )
-
-      rv$ferrybox_chl <- compute_ferrybox_summary(rv$matched_metadata,
-                                                  rv$ferrybox_data)
-
-      # Re-attach ferrybox chlorophyll data
-      if (!is.null(rv$ferrybox_chl)) {
-        station_summary <- merge(station_summary, rv$ferrybox_chl,
-                                 by = "STATION_NAME", all.x = TRUE)
+    tryCatch(
+      refresh_station_summaries(rv, config),
+      error = function(e) {
+        showNotification(
+          paste("Failed to update summaries:", conditionMessage(e)),
+          type = "error", duration = 10
+        )
       }
-
-      rv$station_summary <- station_summary
-      rv$baltic_wide <- create_wide_summary(station_summary, "EAST")
-      rv$westcoast_wide <- create_wide_summary(station_summary, "WEST")
-      rv$summaries_stale <- FALSE
-    }, error = function(e) {
-      showNotification(
-        paste("Failed to update summaries:", conditionMessage(e)),
-        type = "error", duration = 10
-      )
-    })
+    )
+    invisible(NULL)
   }
 
   refresh_active_dataset <- function() {
@@ -295,6 +219,19 @@ server <- function(input, output, session) {
     if (input$main_tabs == "Validate") return()
     recompute_summaries()
   })
+
+  # Both settings change the summaries of data that is already loaded: the
+  # non-biological classes decide which classes are left out, and the pixel
+  # size scales every biovolume. Recompute right away unless the user is
+  # validating, where the refresh waits for the next tab switch as usual.
+  observeEvent(list(config$non_biological_classes, config$pixels_per_micron), {
+    req(rv$data_loaded, rv$matched_metadata)
+    if (identical(input$main_tabs, "Validate")) {
+      rv$summaries_stale <- TRUE
+    } else {
+      recompute_summaries()
+    }
+  }, ignoreInit = TRUE)
 
   # Cached biomass maps (invalidates when station_summary changes)
   biomass_maps <- reactive({

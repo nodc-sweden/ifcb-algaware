@@ -10,9 +10,10 @@ sweden_coastline()
 An sf object with the cropped coastline.
 }
 \description{
-Loads the Natural Earth countries layer once per session and crops it to
-a bounding box slightly larger than the plot extent, so geom_sf renders a
-handful of coastline polygons instead of the whole world on every map.
-Cropping failures fall back to the uncropped layer.
+The coastline is bundled with the package (\code{R/sysdata.rda}): the
+Natural Earth 1:50m countries layer cropped to a box slightly larger than
+the map extent, built by \code{data-raw/coastline.R}. Bundling it means the
+maps need no map-data package at run time and draw a handful of polygons
+instead of the whole world.
 }
 \keyword{internal}

@@ -56,6 +56,49 @@ create_group_map <- function(station_summary, phyto_groups, r_lat = 0.28) {
     Other             = "Other"
   )
 
+  long <- summarize_group_carbon(station_summary, phyto_groups, group_levels)
+  if (nrow(long) == 0) {
+    stop("No stations with coordinates to draw in the group map",
+         call. = FALSE)
+  }
+
+  SHARK4R::create_pie_map(
+    long,
+    station_col  = "station",
+    lon_col      = "lon",
+    lat_col      = "lat",
+    group_levels = group_levels,
+    group_colors = group_colors,
+    group_labels = group_labels,
+    radius       = r_lat,
+    size_by      = "total",
+    # The bundled coastline; create_pie_map() would otherwise fetch its own
+    # from the rnaturalearth packages
+    basemap      = coastline_layer(),
+    xlim         = c(10, 22),
+    ylim         = c(54, 60),
+    title        = NULL,
+    legend_title = "Taxon group"
+  )
+}
+
+#' Carbon biomass per station and phytoplankton group
+#'
+#' The data behind the pie-chart group map: one row per station and group
+#' with the station's mean carbon concentration per visit.
+#'
+#' @param station_summary Aggregated station data (see
+#'   \code{create_group_map()}).
+#' @param phyto_groups Data frame with columns \code{name}, \code{AphiaID}
+#'   and \code{phyto_group}.
+#' @param group_levels Groups drawn as their own slice; any other group is
+#'   counted as \code{"Other"}.
+#' @return A data.frame with \code{station}, \code{lat}, \code{lon},
+#'   \code{group} and \code{value} (ug C/L); stations without coordinates
+#'   and groups without biomass are left out.
+#' @keywords internal
+summarize_group_carbon <- function(station_summary, phyto_groups,
+                                   group_levels) {
   # Merge group assignments; unmatched taxa fall into "Other".
   # `phyto_group` is the flat column callers now build (assign_phyto_groups
   # returns a plain vector); `phyto_group.plankton_group` is the legacy nested
@@ -81,8 +124,9 @@ create_group_map <- function(station_summary, phyto_groups, r_lat = 0.28) {
                      !is.na(merged$LONGITUDE_WGS84_SWEREF99_DD), ,
                    drop = FALSE]
   if (nrow(merged) == 0) {
-    stop("No stations with coordinates to draw in the group map",
-         call. = FALSE)
+    return(data.frame(station = character(0), lat = numeric(0),
+                      lon = numeric(0), group = character(0),
+                      value = numeric(0), stringsAsFactors = FALSE))
   }
 
   # Aggregate carbon biomass per station + group into the long format
@@ -99,21 +143,16 @@ create_group_map <- function(station_summary, phyto_groups, r_lat = 0.28) {
     na.action = stats::na.pass
   )
   names(long) <- c("station", "lat", "lon", "group", "value")
-  long <- long[!is.na(long$value) & long$value > 0, , drop = FALSE]
 
-  SHARK4R::create_pie_map(
-    long,
-    station_col  = "station",
-    lon_col      = "lon",
-    lat_col      = "lat",
-    group_levels = group_levels,
-    group_colors = group_colors,
-    group_labels = group_labels,
-    radius       = r_lat,
-    size_by      = "total",
-    xlim         = c(10, 22),
-    ylim         = c(54, 60),
-    title        = NULL,
-    legend_title = "Taxon group"
-  )
+  # A station has one pie. The sum above adds up every visit of a station,
+  # so a station visited twice during the cruise got a pie twice the size it
+  # should have, next to stations visited once. Divide by the number of
+  # visits to show the mean concentration per visit.
+  if ("visit_id" %in% names(merged)) {
+    n_visits <- tapply(merged$visit_id, merged$STATION_NAME_SHORT,
+                       function(x) length(unique(x)))
+    long$value <- long$value / as.numeric(n_visits[long$station])
+  }
+  long <- long[!is.na(long$value) & long$value > 0, , drop = FALSE]
+  long
 }

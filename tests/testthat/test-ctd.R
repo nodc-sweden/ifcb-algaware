@@ -642,3 +642,158 @@ test_that("read_cnv_folder_all warns and returns NULL for empty folder", {
   )
   expect_null(result)
 })
+
+# -- single-pass CNV parsing ---------------------------------------------------
+
+test_cnv_profile <- function(station = "ANHOLT E", file = "a.cnv") {
+  list(raw_station = station, latitude = 56.67, longitude = 12.11,
+       pressure_dbar = c(1, 5, 10), chl_fluorescence = c(0.5, 0.7, 0.4),
+       cruise = "77SE", sample_date = as.Date("2026-03-13"), file_path = file)
+}
+
+test_that("read_cnv_profile returns the station-independent profile", {
+  cnv_path <- testthat::test_path("test_data",
+                                   "SBE09_0745_20260313_1005_77SE_06_0276.cnv")
+  skip_if_not(file.exists(cnv_path), "Test CNV file not available")
+  skip_if_not_installed("oce")
+
+  profile <- read_cnv_profile(cnv_path)
+
+  expect_named(profile, c("raw_station", "latitude", "longitude",
+                          "pressure_dbar", "chl_fluorescence", "cruise",
+                          "sample_date", "file_path"))
+  expect_match(profile$raw_station, "ANHOLT", ignore.case = TRUE)
+  expect_length(profile$latitude, 1)
+  expect_length(profile$longitude, 1)
+  expect_equal(length(profile$pressure_dbar), length(profile$chl_fluorescence))
+  expect_s3_class(profile$sample_date, "Date")
+})
+
+test_that("both station matchings reuse profiles parsed once", {
+  cnv_dir <- withr::local_tempdir()
+  file.create(file.path(cnv_dir, c("a.cnv", "b.cnv")))
+  parsed <- character(0)
+  local_mocked_bindings(
+    require_oce = function() invisible(TRUE),
+    read_cnv_profile = function(file_path) {
+      parsed <<- c(parsed, basename(file_path))
+      test_cnv_profile(file = file_path)
+    }
+  )
+  stations <- data.frame(STATION_NAME = "ANHOLT E",
+                         STATION_NAME_SHORT = "Anholt E", COAST = "WEST",
+                         stringsAsFactors = FALSE)
+  mapper <- data.frame(synonym = "ANHOLT E", statn = "ANHOLT E",
+                       stringsAsFactors = FALSE)
+  std <- data.frame(station_name = "ANHOLT E", region = "The Kattegat",
+                    stringsAsFactors = FALSE)
+
+  profiles <- read_cnv_profiles(cnv_dir)
+  matched <- read_cnv_folder(cnv_dir, stations, profiles = profiles)
+  all_stations <- read_cnv_folder_all(cnv_dir, mapper, std,
+                                      profiles = profiles)
+
+  expect_equal(sort(parsed), c("a.cnv", "b.cnv"))
+  expect_equal(nrow(matched), 6)
+  expect_equal(unique(matched$station_short), "Anholt E")
+  expect_equal(nrow(all_stations), 6)
+  expect_equal(unique(all_stations$region), "The Kattegat")
+  expect_equal(unique(all_stations$latitude), 56.67)
+})
+
+test_that("read_cnv_folder reports a missing oce package", {
+  cnv_dir <- withr::local_tempdir()
+  file.create(file.path(cnv_dir, "a.cnv"))
+  local_mocked_bindings(
+    require_oce = function() stop("Package 'oce' is required", call. = FALSE)
+  )
+
+  # Not swallowed as "no matching stations"
+  expect_error(read_cnv_folder(cnv_dir, data.frame()), "oce")
+  expect_error(read_cnv_folder_all(cnv_dir, data.frame(), data.frame()),
+               "oce")
+})
+
+test_that("read_cnv_profiles drops files that cannot be parsed", {
+  cnv_dir <- withr::local_tempdir()
+  file.create(file.path(cnv_dir, c("bad.cnv", "good.cnv", "broken.cnv")))
+  local_mocked_bindings(
+    require_oce = function() invisible(TRUE),
+    read_cnv_profile = function(file_path) {
+      switch(basename(file_path),
+             bad.cnv = NULL,
+             broken.cnv = stop("corrupt file"),
+             test_cnv_profile(file = file_path))
+    }
+  )
+
+  profiles <- read_cnv_profiles(cnv_dir)
+
+  expect_length(profiles, 1)
+  expect_equal(basename(profiles[[1]]$file_path), "good.cnv")
+})
+
+test_that("match_cnv_algaware matches short names and name prefixes", {
+  stations <- data.frame(
+    STATION_NAME = c("ANHOLT E", "BY5 BORNHOLMSDJ"),
+    STATION_NAME_SHORT = c("Anholt E", "BY5"),
+    COAST = c("WEST", "EAST"), stringsAsFactors = FALSE
+  )
+
+  by5 <- match_cnv_algaware(test_cnv_profile("BY5 BORNHOLMSDJ"), stations)
+  anholt <- match_cnv_algaware(test_cnv_profile("ANHOLT E"), stations)
+
+  expect_equal(unique(by5$station_short), "BY5")
+  expect_equal(unique(by5$coast), "EAST")
+  expect_equal(unique(anholt$station_short), "Anholt E")
+  expect_null(match_cnv_algaware(test_cnv_profile("SLAGGO"), stations))
+})
+
+test_that("match_cnv_standard drops stations without a region", {
+  mapper <- data.frame(synonym = "ANHOLT E", statn = "ANHOLT E",
+                       stringsAsFactors = FALSE)
+  std <- data.frame(station_name = c("ANHOLT E", "N14"),
+                    region = c("The Kattegat", NA), stringsAsFactors = FALSE)
+
+  expect_equal(unique(match_cnv_standard(test_cnv_profile(), mapper,
+                                         std)$canonical_name), "ANHOLT E")
+  expect_null(match_cnv_standard(test_cnv_profile("N14"), mapper, std))
+  expect_null(match_cnv_standard(test_cnv_profile("UNKNOWN"), mapper, std))
+})
+
+test_that("cnv_header_value reads header fields", {
+  header <- c("* Sea-Bird SBE 9 Data File:", "** Station: ANHOLT E ",
+              "** Cruise: 77SE-2026-06")
+
+  expect_equal(cnv_header_value(header, "Station"), "ANHOLT E")
+  expect_equal(cnv_header_value(header, "Cruise"), "77SE-2026-06")
+  expect_true(is.na(cnv_header_value(header, "Ship")))
+})
+
+test_that("read_lims_data_all normalises each distinct station name once", {
+  lims <- file.path(withr::local_tempdir(), "data.txt")
+  write.table(
+    data.frame(STATN = rep(c("ANHOLT E", "UNKNOWN"), each = 50),
+               SDATE = "2026-03-13", DEPH = rep(c(0, 5, 10, 15, 20), 20),
+               CPHL = 1.5, LATIT = 5640, LONGI = 1207),
+    lims, sep = "\t", row.names = FALSE, quote = FALSE
+  )
+  mapper <- data.frame(synonym = "ANHOLT E", statn = "ANHOLT E",
+                       stringsAsFactors = FALSE)
+  std <- data.frame(station_name = "ANHOLT E", region = "The Kattegat",
+                    stringsAsFactors = FALSE)
+  normalised <- character(0)
+  local_mocked_bindings(
+    normalize_station_name = function(raw_name, station_mapper,
+                                      standard_stations = NULL) {
+      normalised <<- c(normalised, raw_name)
+      if (raw_name == "ANHOLT E") "ANHOLT E" else NA_character_
+    }
+  )
+
+  result <- read_lims_data_all(lims, mapper, std)
+
+  expect_equal(normalised, c("ANHOLT E", "UNKNOWN"))
+  expect_equal(nrow(result), 50)
+  expect_equal(unique(result$canonical_name), "ANHOLT E")
+})

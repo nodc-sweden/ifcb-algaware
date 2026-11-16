@@ -98,3 +98,55 @@ test_that("page_dimmed_ids returns nothing without a page or dimmed images", {
   expect_equal(page_dimmed_ids(NULL, "S1_1"), character(0))
   expect_equal(page_dimmed_ids(imgs, character(0)), character(0))
 })
+
+# --- extract_gallery_pngs ---
+
+test_that("extract_gallery_pngs extracts only the missing images", {
+  raw_dir <- withr::local_tempdir()
+  png_dir <- withr::local_tempdir()
+  samples <- c("D20220101T000000_IFCB134", "D20220102T000000_IFCB134")
+  for (samp in samples) {
+    dir.create(file.path(raw_dir, substr(samp, 1, 9)))
+    writeBin(raw(1), file.path(raw_dir, substr(samp, 1, 9),
+                               paste0(samp, ".roi")))
+  }
+  # ROI 1 of the first sample is already extracted
+  dir.create(file.path(png_dir, samples[1]))
+  writeBin(raw(1), file.path(png_dir, samples[1],
+                             paste0(samples[1], "_00001.png")))
+  imgs <- data.frame(sample_name = c(samples[1], samples[1], samples[2]),
+                     roi_number = c(1L, 2L, 7L), stringsAsFactors = FALSE)
+
+  calls <- list()
+  mockery::stub(extract_gallery_pngs, "iRfcb::ifcb_extract_pngs",
+                function(roi_file, out_folder, ROInumbers, ...) {
+                  calls[[basename(roi_file)]] <<- ROInumbers
+                })
+  extract_gallery_pngs(imgs, raw_dir, png_dir)
+
+  expect_equal(calls, stats::setNames(list(2L, 7L),
+                                      paste0(samples, ".roi")))
+})
+
+test_that("extract_gallery_pngs does nothing when every image exists", {
+  png_dir <- withr::local_tempdir()
+  samp <- "D20220101T000000_IFCB134"
+  dir.create(file.path(png_dir, samp))
+  writeBin(raw(1), file.path(png_dir, samp, paste0(samp, "_00003.png")))
+  imgs <- data.frame(sample_name = samp, roi_number = 3L,
+                     stringsAsFactors = FALSE)
+
+  mockery::stub(extract_gallery_pngs, "find_raw_files",
+                function(...) stop("the raw folder was searched"))
+  expect_no_error(extract_gallery_pngs(imgs, withr::local_tempdir(), png_dir))
+})
+
+test_that("extract_gallery_pngs skips samples without a .roi file", {
+  imgs <- data.frame(sample_name = "D20220101T000000_IFCB134",
+                     roi_number = 1L, stringsAsFactors = FALSE)
+  mockery::stub(extract_gallery_pngs, "iRfcb::ifcb_extract_pngs",
+                function(...) stop("nothing to extract from"))
+
+  expect_no_error(extract_gallery_pngs(imgs, withr::local_tempdir(),
+                                       withr::local_tempdir()))
+})

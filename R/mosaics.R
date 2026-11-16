@@ -657,19 +657,21 @@ extract_random_taxon_image <- function(taxon_name, classifications, taxa_lookup,
     if (nrow(rois) == 0) return(NULL)
   }
 
-  rois <- rois[sample(seq_len(nrow(rois))), , drop = FALSE]
+  # Locate the .roi files once and drop ROIs of samples without one, rather
+  # than searching the raw folder again for every ROI tried below.
+  roi_files <- find_raw_files(raw_data_path, unique(rois$sample_name))
+  rois <- rois[!is.na(roi_files[rois$sample_name]), , drop = FALSE]
+  if (nrow(rois) == 0) return(NULL)
+
+  rois <- rois[sample.int(nrow(rois)), , drop = FALSE]
   out_folder <- file.path(temp_dir, "frontpage_extracted")
 
   for (i in seq_len(nrow(rois))) {
     samp <- rois$sample_name[i]
     roi_num <- rois$roi_number[i]
 
-    roi_file <- list.files(raw_data_path, pattern = paste0(samp, "\\.roi$"),
-                           recursive = TRUE, full.names = TRUE)
-    if (length(roi_file) == 0) next
-
     ok <- extract_pngs_cached(
-      roi_file = roi_file[1],
+      roi_file = roi_files[[samp]],
       out_folder = out_folder,
       roi_numbers = roi_num,
       scale_bar_um = scale_bar_um,
@@ -730,60 +732,74 @@ create_region_mosaics <- function(wide_summary, classifications, sample_ids,
     n_taxa
   )
 
-  # Map scientific names back to class names
-  mosaics <- list()
-
   # Build display_name lookup once outside the loop
   sflag_col <- if ("sflag" %in% names(taxa_lookup)) taxa_lookup$sflag else ""
   sflag_col[is.na(sflag_col)] <- ""
   taxa_display_names <- trimws(paste(taxa_lookup$name, sflag_col))
 
+  # Only images of samples whose .roi file is available can be extracted
+  roi_files <- find_raw_files(raw_data_path, unique(sample_ids))
+  roi_files <- roi_files[!is.na(roi_files)]
+  region_rois <- classifications[
+    classifications$sample_name %in% names(roi_files), , drop = FALSE]
+  out_folder <- file.path(temp_dir, "algaware_mosaics")
+
+  mosaics <- list()
   for (taxon in top_taxa) {
     # Find class names that map to this taxon (match on combined name+sflag)
     matching_classes <- taxa_lookup$clean_names[taxa_display_names == taxon]
-
-    # Get ROIs for this taxon from the region samples
-    taxon_rois <- classifications[
-      classifications$class_name %in% matching_classes &
-      classifications$sample_name %in% sample_ids,
-    ]
-
+    taxon_rois <- region_rois[region_rois$class_name %in% matching_classes, ,
+                              drop = FALSE]
     if (nrow(taxon_rois) == 0) next
 
-    # Extract PNGs for these ROIs
-    out_folder <- file.path(temp_dir, "algaware_mosaics")
-    samp_names <- unique(taxon_rois$sample_name)
-    png_paths_list <- lapply(samp_names, function(samp) {
-      roi_file <- list.files(raw_data_path, pattern = paste0(samp, "\\.roi$"),
-                             recursive = TRUE, full.names = TRUE)
-      if (length(roi_file) == 0) return(character(0))
+    # A mosaic shows at most n_images images, so pick them before
+    # extracting. Extracting every image of the taxon first meant writing
+    # tens of thousands of PNGs for a blooming taxon to use a few dozen.
+    if (nrow(taxon_rois) > n_images) {
+      taxon_rois <- taxon_rois[sample.int(nrow(taxon_rois), n_images), ,
+                               drop = FALSE]
+    }
 
-      samp_rois <- taxon_rois$roi_number[taxon_rois$sample_name == samp]
-
-      ok <- extract_pngs_cached(
-        roi_file = roi_file[1],
-        out_folder = out_folder,
-        roi_numbers = samp_rois,
-        scale_bar_um = scale_bar_um,
-        scale_micron_factor = scale_micron_factor
-      )
-      if (!isTRUE(ok)) return(character(0))
-
-      # Only collect the specific PNGs for the requested ROIs
-      expected_files <- file.path(
-        out_folder, samp,
-        paste0(samp, "_", sprintf("%05d", samp_rois), ".png")
-      )
-      expected_files[vapply(expected_files, is_valid_extracted_png, logical(1))]
-    })
-    png_paths <- unlist(png_paths_list, use.names = FALSE)
-
+    png_paths <- extract_roi_pngs(taxon_rois, roi_files, out_folder,
+                                  scale_bar_um = scale_bar_um,
+                                  scale_micron_factor = scale_micron_factor)
     if (length(png_paths) > 0) {
       mosaics[[taxon]] <- create_mosaic(png_paths, n_images = n_images)
     }
   }
 
   mosaics
+}
+
+#' Extract the PNGs of a set of ROIs
+#'
+#' @param rois Data.frame with \code{sample_name} and \code{roi_number}.
+#' @param roi_files Named character vector of .roi file paths, named by
+#'   sample (from \code{find_raw_files()}).
+#' @param out_folder Output directory for extracted PNGs.
+#' @param scale_bar_um Scale bar length in microns.
+#' @param scale_micron_factor Optional microns-per-pixel factor.
+#' @return Character vector with the paths of the PNGs that were extracted
+#'   and are readable.
+#' @keywords internal
+extract_roi_pngs <- function(rois, roi_files, out_folder, scale_bar_um = 5,
+                             scale_micron_factor = NULL) {
+  png_paths <- lapply(unique(rois$sample_name), function(samp) {
+    samp_rois <- rois$roi_number[rois$sample_name == samp]
+    ok <- extract_pngs_cached(
+      roi_file = roi_files[[samp]],
+      out_folder = out_folder,
+      roi_numbers = samp_rois,
+      scale_bar_um = scale_bar_um,
+      scale_micron_factor = scale_micron_factor
+    )
+    if (!isTRUE(ok)) return(character(0))
+
+    expected <- file.path(out_folder, samp,
+                          paste0(samp, "_", sprintf("%05d", samp_rois), ".png"))
+    expected[vapply(expected, is_valid_extracted_png, logical(1))]
+  })
+  unlist(png_paths, use.names = FALSE)
 }
 
 #' Generate a numbered frontpage mosaic

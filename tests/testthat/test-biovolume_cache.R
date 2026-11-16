@@ -393,3 +393,48 @@ test_that("recompute_biovolume_data falls back without a cache", {
   expect_equal(called_args,
                c("/tmp/storage/features", "/tmp/storage/raw"))
 })
+
+# ---- one feature file per sample ----
+
+test_that("newest_feature_files keeps the highest feature version per sample", {
+  files <- c("f/D20220101T000000_IFCB134_fea_v2.csv",
+             "f/D20220101T000000_IFCB134_fea_v4.csv",
+             "f/D20220102T000000_IFCB134_features.csv",
+             "f/D20220102T000000_IFCB134_features_v4.csv",
+             "f/D20220103T000000_IFCB134_fea_v2.csv")
+
+  expect_equal(newest_feature_files(files), files[c(2, 4, 5)])
+})
+
+test_that("newest_feature_files leaves unique samples untouched", {
+  files <- c("f/D20220102T000000_IFCB134_fea_v4.csv",
+             "f/D20220101T000000_IFCB134_fea_v2.csv")
+
+  expect_identical(newest_feature_files(files), files)
+  expect_identical(newest_feature_files(character(0)), character(0))
+})
+
+test_that("build_biovolume_cache does not read a sample's ROIs twice", {
+  feature_dir <- withr::local_tempdir()
+  samp <- "D20220101T000000_IFCB134"
+  file.create(file.path(feature_dir, paste0(samp, c("_fea_v2.csv",
+                                                    "_fea_v4.csv"))))
+  read_files <- NULL
+  mockery::stub(build_biovolume_cache, "iRfcb::ifcb_read_features",
+                function(feature_files, ...) {
+                  read_files <<- basename(feature_files)
+                  stats::setNames(
+                    lapply(feature_files, function(f) {
+                      data.frame(roi_number = 1:3, Biovolume = c(10, 20, 30))
+                    }),
+                    feature_files
+                  )
+                })
+  mockery::stub(build_biovolume_cache, "read_sample_volumes",
+                function(...) data.frame(sample = samp, ml_analyzed = 5))
+
+  cache <- build_biovolume_cache(feature_dir, withr::local_tempdir(), samp)
+
+  expect_equal(read_files, paste0(samp, "_fea_v4.csv"))
+  expect_equal(nrow(cache$roi_biovolumes), 3)
+})

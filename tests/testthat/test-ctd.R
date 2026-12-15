@@ -749,6 +749,17 @@ test_that("match_cnv_algaware matches short names and name prefixes", {
   expect_null(match_cnv_algaware(test_cnv_profile("SLAGGO"), stations))
 })
 
+test_that("match_cnv_algaware does not match BY20 as BY2", {
+  stations <- load_algaware_stations()
+
+  # BY20 is not an AlgAware station: it must not fall through to BY2
+  expect_null(match_cnv_algaware(test_cnv_profile("BY20 FÅRÖDJ"), stations))
+  expect_null(match_cnv_algaware(test_cnv_profile("BY20 FARODJ"), stations))
+
+  by2 <- match_cnv_algaware(test_cnv_profile("BY2 ARKONA"), stations)
+  expect_equal(unique(by2$station_short), "BY2")
+})
+
 test_that("match_cnv_standard drops stations without a region", {
   mapper <- data.frame(synonym = "ANHOLT E", statn = "ANHOLT E",
                        stringsAsFactors = FALSE)

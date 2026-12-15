@@ -38,6 +38,9 @@
   into account, so large cells and chains measured too short.
 - CTD and LIMS data loaded for one cruise is removed when a cruise from
   another period is loaded, instead of ending up in the new cruise's report.
+- A BY20 Fårödjupet CTD cast is no longer taken for BY2 Arkona. In the CTD
+  chlorophyll map, BY2 could appear at BY20's position, with a 0-20 m
+  average that mixed both stations' profiles.
 - Loading CTD data without the `oce` package installed reported "No matching
   stations found". The missing package (and `patchwork`, needed for the
   figures) is now named, with the command to install it.

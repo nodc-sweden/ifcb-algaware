@@ -281,7 +281,14 @@ match_cnv_algaware <- function(profile, algaware_stations) {
 
   match_idx <- match(tolower(station_short), aw_short)
   if (is.na(match_idx)) {
-    match_idx <- which(startsWith(tolower(raw_station), aw_short))[1]
+    # Multi-word short names (e.g. "Anholt E") need a prefix match on the full
+    # header name. Require a word boundary after the short name so that
+    # "BY20 FÅRÖDJ" is not taken for "BY2" (which placed BY20's profile and
+    # position under BY2 on the chl map).
+    raw_lower <- tolower(raw_station)
+    match_idx <- which(raw_lower == aw_short |
+                         startsWith(raw_lower, paste0(aw_short, " ")) |
+                         startsWith(raw_lower, paste0(aw_short, "-")))[1]
   }
   if (is.na(match_idx)) return(NULL)
 

@@ -41,6 +41,8 @@
 - A BY20 Fårödjupet CTD cast is no longer taken for BY2 Arkona. In the CTD
   chlorophyll map, BY2 could appear at BY20's position, with a 0-20 m
   average that mixed both stations' profiles.
+- CTD casts and LIMS samples from Tröskeln Ålands hav are no longer taken
+  for Släggö, which gave Släggö an extra profile in the CTD plots.
 - Loading CTD data without the `oce` package installed reported "No matching
   stations found". The missing package (and `patchwork`, needed for the
   figures) is now named, with the command to install it.
